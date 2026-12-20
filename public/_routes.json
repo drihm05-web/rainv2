@@ -1,0 +1,9 @@
+{
+  "version": 1,
+  "include": ["/*"],
+  "exclude": [
+    "/assets/*",
+    "/src/assets/*",
+    "/favicon.svg"
+  ]
+}

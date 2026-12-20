@@ -1,0 +1,29 @@
+# Cloudflare Workers (with Static Assets) Configuration — RainSmiles Ink (Pty) Ltd
+# Including `main` + `[assets]` ensures Cloudflare treats this as a dynamic Worker
+# so you can add Runtime Variables & Secrets in Settings -> Variables and Secrets.
+
+name = "rainsmiles-ink"
+main = "worker/index.ts"
+compatibility_date = "2026-01-01"
+compatibility_flags = ["nodejs_compat"]
+
+[assets]
+directory = "./dist"
+binding = "ASSETS"
+run_worker_first = true
+
+# Optional KV Namespace for 12-24h Google Places API caching (uncomment after creating in dashboard):
+# [[kv_namespaces]]
+# binding = "PROFILE_CACHE"
+# id = "YOUR_KV_NAMESPACE_ID"
+
+# Add these in Cloudflare Dashboard -> Settings -> Variables and Secrets (never commit real secrets):
+# - APP_URL="https://rainsmilesink.co.za"
+# - GOOGLE_PLACES_API_KEY
+# - GOOGLE_PLACE_ID
+# - GBP_SYNC_WEBHOOK_SECRET
+# - SUPABASE_URL
+# - SUPABASE_ANON_KEY
+# - SUPABASE_SERVICE_ROLE_KEY
+# - ADMIN_PASSWORD
+# - SESSION_SECRET
