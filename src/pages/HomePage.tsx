@@ -1,0 +1,292 @@
+import { ArrowRight, CalendarCheck, ShieldCheck, Star } from 'lucide-react';
+import { BUSINESS_CONFIG, STUDIO_ASSETS } from '../config/business.ts';
+import type { GoogleBusinessProfileData } from '../types/studio.ts';
+import { Link } from '../lib/router.tsx';
+import { BrandEmblem } from '../components/BrandEmblem.tsx';
+import { GoogleRatingStrip } from '../components/GoogleRatingStrip.tsx';
+import { PortfolioShowcase } from '../components/PortfolioShowcase.tsx';
+import { AdSlot } from '../components/AdSlot.tsx';
+
+interface HomePageProps {
+  profile: GoogleBusinessProfileData | null;
+  profileLoading: boolean;
+  onOpenBooking: () => void;
+}
+
+export function HomePage({ profile, profileLoading, onOpenBooking }: HomePageProps) {
+  const hasLiveReviews = Boolean(profile && profile.reviews.length > 0);
+  const mapsUrl = profile?.googleMapsUri || BUSINESS_CONFIG.address.googleMapsSearchUrl;
+
+  return (
+    <div>
+      {/* FULL-BLEED STUDIO HERO */}
+      <section className="relative overflow-hidden border-b border-[#D4A857]/20 bg-[#06142B]">
+        {/* Studio Session Backdrop with seamless left midnight scrim */}
+        <div className="absolute inset-0">
+          <img
+            src={STUDIO_ASSETS.heroSession}
+            alt="RainSmiles tattooing a custom fine-line piece inside the private studio in Midrand"
+            width={1600}
+            height={900}
+            referrerPolicy="no-referrer"
+            className="h-full w-full object-cover object-right opacity-80"
+          />
+          <div
+            aria-hidden="true"
+            className="absolute inset-0 bg-gradient-to-r from-[#06142B] via-[#06142B]/92 via-42% to-[#06142B]/25"
+          />
+          <div
+            aria-hidden="true"
+            className="absolute inset-0 bg-gradient-to-t from-[#06142B] via-transparent to-[#06142B]/40"
+          />
+        </div>
+
+        <div className="relative mx-auto flex min-h-[78vh] max-w-7xl flex-col justify-center px-4 py-16 sm:px-6 lg:px-8 lg:py-20">
+          <div className="max-w-xl">
+            <div className="animate-fade-up mb-6 flex justify-start">
+              <BrandEmblem size="lg" />
+            </div>
+
+            <h1 className="animate-brush-reveal font-display text-4xl font-bold tracking-[0.06em] text-[#EED084] sm:text-5xl lg:text-[3.5rem] lg:leading-[1.08]">
+              <span className="gold-text-gradient">{BUSINESS_CONFIG.brandName.toUpperCase()}</span>
+            </h1>
+
+            <div className="mt-3 flex items-center gap-3">
+              <span className="h-px w-10 bg-[#D4A857]/70" aria-hidden="true" />
+              <p className="font-display text-xs font-medium tracking-[0.26em] text-[#EED084] sm:text-sm">
+                {BUSINESS_CONFIG.primaryTagline}
+              </p>
+              <span className="h-px w-10 bg-[#D4A857]/70" aria-hidden="true" />
+            </div>
+
+            <p className="mt-5 max-w-lg text-sm leading-relaxed text-[#F6EFE0]/90 sm:text-base">
+              Midrand, Johannesburg · Private Custom Tattoo Studio.{' '}
+              Story-driven tattoos, custom designs, and emotional storytelling through ink.
+              Deposit: {BUSINESS_CONFIG.bookingPolicy.depositLabel} with manual EFT verification.
+            </p>
+
+            <div className="mt-8 flex flex-wrap items-center gap-4">
+              <button
+                type="button"
+                onClick={onOpenBooking}
+                className="rounded-sm bg-[#D4A857] px-6 py-3 text-xs font-semibold tracking-[0.1em] text-[#06142B] transition-colors hover:bg-[#EED084] whitespace-nowrap shrink-0"
+              >
+                START MANUAL EFT BOOKING
+              </button>
+              <a
+                href={mapsUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="rounded-sm border border-[#D4A857]/55 bg-[#06142B]/55 px-6 py-3 text-xs font-semibold tracking-[0.08em] text-[#F6EFE0] backdrop-blur-sm transition-colors hover:border-[#EED084] hover:text-[#EED084] whitespace-nowrap shrink-0"
+              >
+                VIEW ON GOOGLE
+              </a>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      {/* MAIN EDITORIAL FLOW */}
+      <div className="mx-auto max-w-7xl px-4 py-12 sm:px-6 lg:px-8 lg:py-16">
+        {/* Live Google Business Profile Strip */}
+        <GoogleRatingStrip profile={profile} loading={profileLoading} />
+
+        {/* Selected Works / Portfolio Bento Showcase */}
+        <section id="portfolio" className="mt-14">
+          <div className="mb-8 flex flex-col justify-between gap-4 sm:flex-row sm:items-end">
+            <div>
+              <p className="text-xs font-medium tracking-[0.18em] text-[#D4A857]">
+                SELECTED WORKS
+              </p>
+              <h2 className="mt-2 font-display text-2xl font-semibold text-[#F6EFE0] sm:text-3xl">
+                Custom Artistry &amp; Portfolio
+              </h2>
+            </div>
+            <Link
+              to="/styles"
+              className="inline-flex items-center gap-1.5 text-sm font-medium text-[#EED084] hover:text-[#F6EFE0]"
+            >
+              Explore all styles
+              <ArrowRight className="h-4 w-4" aria-hidden="true" />
+            </Link>
+          </div>
+
+          <PortfolioShowcase onBookStyle={onOpenBooking} />
+        </section>
+
+        {/* Dedicated Static AdSense Slot (Editorial Flow Only) */}
+        <AdSlot slotName="home-mid-editorial" format="horizontal" />
+
+        {/* Aftercare / Hygiene / Brand Story Teaser Strip */}
+        <section className="mt-6 grid grid-cols-1 gap-6 md:grid-cols-4">
+          <Link
+            to="/aftercare"
+            className="group flex flex-col justify-between border border-[#D4A857]/25 bg-[#0B1F3D]/80 p-6 transition-colors hover:border-[#EED084]/60"
+          >
+            <div>
+              <p className="text-[11px] font-medium tracking-[0.16em] text-[#D4A857]">
+                AFTERCARE GUIDE
+              </p>
+              <h3 className="mt-2 font-display text-lg font-semibold text-[#F6EFE0]">
+                Day 1–14 Healing Protocol
+              </h3>
+              <p className="mt-2 text-xs leading-relaxed text-[#C7B897]">
+                Clear, calm care instructions to protect delicate fine lines and rich blackwork shading.
+              </p>
+            </div>
+            <span className="mt-5 inline-flex items-center gap-1.5 text-xs font-medium text-[#EED084] group-hover:translate-x-0.5 transition-transform">
+              Read Guide <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
+            </span>
+          </Link>
+
+          <Link
+            to="/about#certifications"
+            className="group flex flex-col justify-between border border-[#D4A857]/25 bg-[#0B1F3D]/80 p-6 transition-colors hover:border-[#EED084]/60"
+          >
+            <div>
+              <p className="text-[11px] font-medium tracking-[0.16em] text-[#D4A857]">
+                HYGIENE &amp; TRAINING
+              </p>
+              <h3 className="mt-2 font-display text-lg font-semibold text-[#F6EFE0]">
+                Single-Use &amp; Certified Practice
+              </h3>
+              <p className="mt-2 text-xs leading-relaxed text-[#C7B897]">
+                Bloodborne Pathogens Certification, First Aid Training, and sealed single-use needle cartridges.
+              </p>
+            </div>
+            <span className="mt-5 inline-flex items-center gap-1.5 text-xs font-medium text-[#EED084] group-hover:translate-x-0.5 transition-transform">
+              View Standards <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
+            </span>
+          </Link>
+
+          <Link
+            to="/about"
+            className="group flex flex-col justify-between border border-[#D4A857]/25 bg-[#0B1F3D]/80 p-6 transition-colors hover:border-[#EED084]/60"
+          >
+            <div>
+              <p className="text-[11px] font-medium tracking-[0.16em] text-[#D4A857]">
+                STUDIO PHILOSOPHY
+              </p>
+              <h3 className="mt-2 font-display text-lg font-semibold text-[#F6EFE0]">
+                Smiles Forged in Pain
+              </h3>
+              <p className="mt-2 text-xs leading-relaxed text-[#C7B897]">
+                From Cape Town roots to Riversands, Midrand — honoring Mila Brown’s dream through ink.
+              </p>
+            </div>
+            <span className="mt-5 inline-flex items-center gap-1.5 text-xs font-medium text-[#EED084] group-hover:translate-x-0.5 transition-transform">
+              Our Story <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
+            </span>
+          </Link>
+
+          <div className="flex flex-col justify-between border border-[#D4A857]/35 bg-[#0B1F3D] p-6">
+            <div>
+              <div className="flex items-center gap-2 text-[#D4A857]">
+                <CalendarCheck className="h-4 w-4" aria-hidden="true" />
+                <p className="text-[11px] font-medium tracking-[0.16em]">
+                  MANUAL EFT DEPOSIT
+                </p>
+              </div>
+              <h3 className="mt-2 font-display text-lg font-semibold text-[#F6EFE0]">
+                {BUSINESS_CONFIG.bookingPolicy.depositLabel}
+              </h3>
+              <p className="mt-2 text-xs leading-relaxed text-[#C7B897]">
+                Server-checked slot locking with private proof-of-payment verification by the studio.
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={onOpenBooking}
+              className="mt-5 w-full rounded-sm border border-[#D4A857]/60 px-3 py-2 text-xs font-semibold text-[#EED084] transition-colors hover:bg-[#D4A857] hover:text-[#06142B]"
+            >
+              Reserve a Slot
+            </button>
+          </div>
+        </section>
+
+        {/* Live Verified Google Reviews (renders only when live reviews are returned) */}
+        {hasLiveReviews && profile && (
+          <section className="mt-16 border-t border-[#D4A857]/20 pt-12">
+            <div className="mb-8 flex items-end justify-between">
+              <div>
+                <p className="text-xs font-medium tracking-[0.18em] text-[#D4A857]">
+                  CLIENT VOICES
+                </p>
+                <h2 className="mt-2 font-display text-2xl font-semibold text-[#F6EFE0]">
+                  Google Reviews
+                </h2>
+              </div>
+              <a
+                href={mapsUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="text-xs font-medium text-[#EED084] hover:underline"
+              >
+                {profile.attribution}
+              </a>
+            </div>
+            <div className="grid grid-cols-1 gap-5 md:grid-cols-3">
+              {profile.reviews.slice(0, 3).map((review, i) => (
+                <article
+                  key={`${review.authorName}-${i}`}
+                  className="border border-[#D4A857]/20 bg-[#0B1F3D]/70 p-6"
+                >
+                  <div className="flex items-center gap-1 text-[#D4A857]" aria-label={`${review.rating} out of 5 stars`}>
+                    {Array.from({ length: Math.round(review.rating) }).map((_, s) => (
+                      <Star key={s} className="h-3.5 w-3.5 fill-[#D4A857]" aria-hidden="true" />
+                    ))}
+                  </div>
+                  <p className="mt-3 text-sm leading-relaxed text-[#F6EFE0]/90">{review.text}</p>
+                  <p className="mt-4 text-xs text-[#C7B897]">
+                    {review.authorName} · {review.relativeTimeDescription}
+                  </p>
+                </article>
+              ))}
+            </div>
+          </section>
+        )}
+
+        {/* Studio Hours & Safety Trust Row */}
+        <section className="mt-16 grid gap-10 border-t border-[#D4A857]/20 pt-12 lg:grid-cols-12">
+          <div className="lg:col-span-7">
+            <div className="flex items-center gap-2 text-[#D4A857]">
+              <ShieldCheck className="h-4 w-4" aria-hidden="true" />
+              <p className="text-xs font-medium tracking-[0.16em]">HYGIENE &amp; CERTIFICATIONS</p>
+            </div>
+            <h2 className="mt-2 font-display text-2xl font-semibold text-[#F6EFE0]">
+              Calm, Prepared Studio Care
+            </h2>
+            <dl className="mt-6 divide-y divide-[#D4A857]/15">
+              {BUSINESS_CONFIG.certifications.map((cert) => (
+                <div key={cert.title} className="py-4">
+                  <dt className="text-sm font-semibold text-[#EED084]">{cert.title}</dt>
+                  <dd className="mt-1 text-sm leading-relaxed text-[#C7B897]">{cert.summary}</dd>
+                </div>
+              ))}
+            </dl>
+          </div>
+
+          <div className="border border-[#D4A857]/25 bg-[#0B1F3D]/70 p-6 lg:col-span-5">
+            <h2 className="font-display text-xl font-semibold text-[#F6EFE0]">Studio Hours</h2>
+            <p className="mt-1 text-xs text-[#C7B897]">{BUSINESS_CONFIG.address.full}</p>
+            <dl className="mt-5 divide-y divide-[#D4A857]/15 text-sm">
+              {BUSINESS_CONFIG.hours.map((row) => (
+                <div key={row.day} className="flex items-center justify-between py-2.5">
+                  <dt className="text-[#C7B897]">{row.day}</dt>
+                  <dd className="font-mono text-xs tabular-nums text-[#F6EFE0]">{row.hours}</dd>
+                </div>
+              ))}
+            </dl>
+            <Link
+              to="/healing-timeline"
+              className="mt-6 inline-flex items-center gap-1.5 text-xs font-semibold text-[#EED084] hover:text-[#F6EFE0]"
+            >
+              Read our Day 1–30 Healing Timeline
+              <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
+            </Link>
+          </div>
+        </section>
+      </div>
+    </div>
+  );
+}

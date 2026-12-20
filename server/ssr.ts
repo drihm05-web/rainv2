@@ -1,0 +1,431 @@
+import { BUSINESS_CONFIG } from '../src/config/business.ts';
+import type { GoogleBusinessProfileData } from '../src/types/studio.ts';
+
+interface RouteMeta {
+  title: string;
+  description: string;
+  robots: string;
+  canonicalPath: string;
+  heading: string;
+  bodyHtml: string;
+  faqJsonLd?: boolean;
+}
+
+function escapeHtml(input: string): string {
+  return input
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+function buildNavHtml(): string {
+  return `
+    <header class="border-b border-[#D4A857]/20 bg-[#06142B]">
+      <div class="mx-auto flex max-w-7xl items-center justify-between gap-8 px-6 py-4">
+        <a href="/" class="font-display text-lg font-semibold tracking-wider text-[#EED084]">${escapeHtml(BUSINESS_CONFIG.brandName)}</a>
+        <nav aria-label="Primary Navigation">
+          <a href="/about">About</a>
+          <a href="/styles">Styles</a>
+          <a href="/aftercare">Aftercare</a>
+          <a href="/healing-timeline">Healing Timeline</a>
+          <a href="/faq">FAQ</a>
+        </nav>
+      </div>
+    </header>
+  `;
+}
+
+function buildFooterHtml(): string {
+  return `
+    <footer class="border-t border-[#D4A857]/20 bg-[#06142B]">
+      <p>${escapeHtml(BUSINESS_CONFIG.legalName)} · ${escapeHtml(BUSINESS_CONFIG.address.full)}</p>
+      <p>${escapeHtml(BUSINESS_CONFIG.closingMotif)}</p>
+      <nav aria-label="Footer Navigation">
+        <a href="/about">About</a>
+        <a href="/aftercare">Aftercare</a>
+        <a href="/healing-timeline">Healing Timeline</a>
+        <a href="/styles">Styles</a>
+        <a href="/faq">FAQ</a>
+        <a href="/privacy-policy">Privacy Policy</a>
+        <a href="/terms">Terms</a>
+      </nav>
+    </footer>
+  `;
+}
+
+export function getRouteMeta(pathname: string): RouteMeta {
+  const cleanPath = pathname === '/' ? '/' : pathname.replace(/\/+$/, '');
+
+  switch (cleanPath) {
+    case '/':
+      return {
+        title: 'RainSmiles Ink (Pty) Ltd | Custom Tattoo Studio, Midrand',
+        description:
+          'Story-driven custom tattoos in Riversands, Midrand, Johannesburg. Smiles Forged in Pain — private sessions with manual EFT booking verification.',
+        robots: 'index, follow',
+        canonicalPath: '/',
+        heading: 'RainSmiles Ink',
+        bodyHtml: `
+          <article>
+            <h1>RainSmiles Ink</h1>
+            <p>${escapeHtml(BUSINESS_CONFIG.primaryTagline)}</p>
+            <p>Private custom tattoo studio at ${escapeHtml(BUSINESS_CONFIG.address.full)} specializing in story-driven tattoos, custom designs, and emotional storytelling through ink.</p>
+            <h2>Specialties</h2>
+            <ul>${BUSINESS_CONFIG.specialties.map((s) => `<li>${escapeHtml(s)}</li>`).join('')}</ul>
+            <h2>Selected Works</h2>
+            <ul>${BUSINESS_CONFIG.portfolioItems.map((p) => `<li><h3>${escapeHtml(p.title)}</h3><p>${escapeHtml(p.story)}</p></li>`).join('')}</ul>
+            <h2>Certifications &amp; Hygiene</h2>
+            <ul>${BUSINESS_CONFIG.certifications.map((c) => `<li><strong>${escapeHtml(c.title)}:</strong> ${escapeHtml(c.summary)}</li>`).join('')}</ul>
+            <p>${escapeHtml(BUSINESS_CONFIG.closingMotif)}</p>
+          </article>
+        `,
+      };
+
+    case '/about':
+      return {
+        title: 'About RainSmiles Ink | Artist Story, Values & Partnerships',
+        description:
+          'The story behind RainSmiles Ink (Pty) Ltd: Cape Town roots, honoring Mila Brown, Netha Ncumolethu Kema, studio certifications, and partnership opportunities.',
+        robots: 'index, follow',
+        canonicalPath: '/about',
+        heading: 'About RainSmiles Ink',
+        bodyHtml: `
+          <article>
+            <h1>About RainSmiles Ink</h1>
+            <h2>1. The Story Behind RainSmiles Ink</h2>
+            <p>Rooted in Cape Town and shaped by loss and love, RainSmiles Ink carries forward the memory of close friend Mila Brown and celebrates son Netha Ncumolethu Kema (born 2024 — Netha meaning Rain, Ncumolethu meaning Our Smile). Moving to Johannesburg from Tembisa to Bryanston and now Riversands, Midrand, the studio grew alongside unwavering support from Esethu Caroline Qwabe.</p>
+            <h2>2. Discovering Tattoo Art</h2>
+            <p>Starting out with the Ambition Rotary Pen (PACO) and disciplined self-taught practice, RainSmiles earned the first R10,000 milestone through a dancer’s word-of-mouth referrals.</p>
+            <h2>3. Building RainSmiles Ink and Certifications</h2>
+            <p>Operating as ${escapeHtml(BUSINESS_CONFIG.legalName)}, the studio upholds Bloodborne Pathogens Certification, First Aid Training, single-use needle cartridges, and professional hygiene standards.</p>
+            <h2>4. The Vision and Brand Values</h2>
+            <p>Guided by Resilience, Authenticity, Growth, and Community, the long-term vision is a multi-disciplinary creative studio encompassing tattooing, painting, digital art, fashion, music, and creative storytelling — honoring Mila Brown’s dream.</p>
+            <h2>5. Partnership and Sponsorship Opportunities (Actively Seeking Partnerships)</h2>
+            <p>RainSmiles Ink is actively seeking partnerships for product sponsorships, equipment partnerships, ambassadorship, social promotion, events, and tattoo conventions with Red Bull, Dynamic Color Co., Ambition Tattoo Machines, Body Graphics Supply, Ozer Tattoo Cartridges, and Arrow Tattoo Cartridges.</p>
+          </article>
+        `,
+      };
+
+    case '/aftercare':
+      return {
+        title: 'Tattoo Aftercare Guide | RainSmiles Ink Midrand',
+        description:
+          'Complete day-by-day aftercare instructions for fine-line, floral, mandala, and ornamental blackwork tattoos from RainSmiles Ink in Midrand.',
+        robots: 'index, follow',
+        canonicalPath: '/aftercare',
+        heading: 'Tattoo Aftercare Guide',
+        bodyHtml: `
+          <article>
+            <h1>Tattoo Aftercare Guide</h1>
+            <p>Proper aftercare protects crisp fine-line detail and supports calm, even healing.</p>
+            <h2>First 24 Hours</h2>
+            <p>Leave your studio protective wrap in place as directed. Wash gently with lukewarm water and mild fragrance-free soap, then pat dry with clean disposable paper towel.</p>
+            <h2>Days 2 to 14</h2>
+            <p>Clean twice daily and apply a thin breathable layer of recommended fragrance-free moisturizer. Avoid scratching, picking flakes, swimming, saunas, and direct sun exposure.</p>
+            <h2>Long-Term Care</h2>
+            <p>Once fully closed, apply broad-spectrum SPF 30+ before sun exposure to keep black and grey pigment crisp for years.</p>
+          </article>
+        `,
+      };
+
+    case '/healing-timeline':
+      return {
+        title: 'Tattoo Healing Timeline | Days 1 to 30+ Recovery',
+        description:
+          'Understand every stage of tattoo recovery from initial wrap removal and light flaking to settled dermal ink at RainSmiles Ink.',
+        robots: 'index, follow',
+        canonicalPath: '/healing-timeline',
+        heading: 'Tattoo Healing Timeline',
+        bodyHtml: `
+          <article>
+            <h1>Tattoo Healing Timeline</h1>
+            <h2>Days 1–3: Initial Closure</h2>
+            <p>Mild warmth, slight redness, and light plasma weeping are normal early responses as skin begins sealing.</p>
+            <h2>Days 4–14: Peeling &amp; Regeneration</h2>
+            <p>Thin dry flakes shed naturally. Keep the area lightly hydrated and resist picking or rubbing.</p>
+            <h2>Days 15–30+: Settling &amp; Clarity</h2>
+            <p>Surface skin closes and matte sheen settles into clear, true ink tone beneath the epidermis.</p>
+          </article>
+        `,
+      };
+
+    case '/styles':
+      return {
+        title: 'Tattoo Styles & Specialties | RainSmiles Ink',
+        description:
+          'Explore story-driven custom tattoos, fine-line botanical florals, mandala geometry, and ornamental blackwork crafted at RainSmiles Ink in Midrand.',
+        robots: 'index, follow',
+        canonicalPath: '/styles',
+        heading: 'Tattoo Styles & Specialties',
+        bodyHtml: `
+          <article>
+            <h1>Tattoo Styles &amp; Specialties</h1>
+            <ul>
+              ${BUSINESS_CONFIG.tattooStyles
+                .map(
+                  (s) =>
+                    `<li><h2>${escapeHtml(s.name)}</h2><p>${escapeHtml(s.summary)}</p><p>Estimated session: ${escapeHtml(s.sessionEstimate)} · Deposit: R${s.depositZar}</p></li>`
+                )
+                .join('')}
+            </ul>
+          </article>
+        `,
+      };
+
+    case '/faq':
+      return {
+        title: 'Frequently Asked Questions | RainSmiles Ink',
+        description:
+          'Answers on manual EFT bookings, deposit rules, studio hygiene, healing timelines, rescheduling, and age policy at RainSmiles Ink (Pty) Ltd.',
+        robots: 'index, follow',
+        canonicalPath: '/faq',
+        heading: 'Frequently Asked Questions',
+        faqJsonLd: true,
+        bodyHtml: `
+          <article>
+            <h1>Frequently Asked Questions</h1>
+            ${BUSINESS_CONFIG.faqItems
+              .map(
+                (f) => `<h2>${escapeHtml(f.question)}</h2><p>${escapeHtml(f.answer)}</p>`
+              )
+              .join('')}
+          </article>
+        `,
+      };
+
+    case '/privacy-policy':
+      return {
+        title: 'Privacy Policy & POPIA Notice | RainSmiles Ink (Pty) Ltd',
+        description:
+          'How RainSmiles Ink (Pty) Ltd collects, protects, and retains personal data under POPIA, including Google AdSense cookie disclosures and opt-out links.',
+        robots: 'index, follow',
+        canonicalPath: '/privacy-policy',
+        heading: 'Privacy Policy & POPIA Notice',
+        bodyHtml: `
+          <article>
+            <h1>Privacy Policy &amp; POPIA Notice</h1>
+            <p>Responsible party: ${escapeHtml(BUSINESS_CONFIG.legalName)}, ${escapeHtml(BUSINESS_CONFIG.address.full)}. Information Officer: ${escapeHtml(BUSINESS_CONFIG.contact.privacyEmail)}.</p>
+            <h2>Google &amp; Third-Party Advertising Cookies</h2>
+            <p>Third-party vendors, including Google, use cookies to serve ads based on a user’s prior visits to this website or other websites. Users may opt out of personalized advertising by visiting Google Ads Settings.</p>
+            <h2>Retention, Processors &amp; Security</h2>
+            <p>Booking records and proof-of-payment uploads are stored privately with restricted admin access, served only via short-lived signed URLs, and retained strictly for reconciliation and legal accounting requirements.</p>
+          </article>
+        `,
+      };
+
+    case '/terms':
+      return {
+        title: 'Terms & Conditions | RainSmiles Ink (Pty) Ltd',
+        description:
+          'Booking terms, EFT deposit policy, 72-hour rescheduling rules, age verification, and studio expectations at RainSmiles Ink (Pty) Ltd.',
+        robots: 'index, follow',
+        canonicalPath: '/terms',
+        heading: 'Terms & Conditions',
+        bodyHtml: `
+          <article>
+            <h1>Terms &amp; Conditions</h1>
+            <p>All sessions at ${escapeHtml(BUSINESS_CONFIG.legalName)} are strictly by appointment for clients aged ${BUSINESS_CONFIG.bookingPolicy.minimumAge} and older with valid identification.</p>
+            <p>${escapeHtml(BUSINESS_CONFIG.bookingPolicy.depositRule)}</p>
+            <p>Rescheduling requires at least ${BUSINESS_CONFIG.bookingPolicy.rescheduleNoticeHours} hours notice.</p>
+          </article>
+        `,
+      };
+
+    case '/admin':
+    case '/admin/login':
+      return {
+        title: 'Studio Admin Portal | RainSmiles Ink',
+        description: 'Protected studio workspace for manual EFT verification and booking management.',
+        robots: 'noindex, nofollow',
+        canonicalPath: cleanPath,
+        heading: 'Studio Admin Portal',
+        bodyHtml: `<main><h1>Studio Admin Portal</h1><p>Authentication required to access studio bookings and verification records.</p></main>`,
+      };
+
+    default:
+      return {
+        title: 'Page Not Found | RainSmiles Ink',
+        description: 'The requested page could not be found on RainSmiles Ink.',
+        robots: 'noindex, follow',
+        canonicalPath: '/',
+        heading: 'Page Not Found',
+        bodyHtml: `<main><h1>Page Not Found</h1><p>Return to <a href="/">RainSmiles Ink home</a>.</p></main>`,
+      };
+  }
+}
+
+export function buildJsonLd(
+  meta: RouteMeta,
+  baseUrl: string,
+  profile: GoogleBusinessProfileData | null
+): string {
+  const localBusiness: Record<string, unknown> = {
+    '@context': 'https://schema.org',
+    '@type': 'TattooParlor',
+    name: BUSINESS_CONFIG.legalName,
+    alternateName: BUSINESS_CONFIG.brandName,
+    url: baseUrl,
+    slogan: BUSINESS_CONFIG.primaryTagline,
+    description:
+      'Private custom tattoo studio specializing in story-driven tattoos, custom designs, and emotional storytelling through ink in Riversands, Midrand, Johannesburg.',
+    address: {
+      '@type': 'PostalAddress',
+      streetAddress: BUSINESS_CONFIG.address.street,
+      addressLocality: `${BUSINESS_CONFIG.address.locality}, ${BUSINESS_CONFIG.address.city}`,
+      addressRegion: BUSINESS_CONFIG.address.province,
+      postalCode: BUSINESS_CONFIG.address.postalCode,
+      addressCountry: BUSINESS_CONFIG.address.countryCode,
+    },
+    areaServed: 'Johannesburg, Gauteng, South Africa',
+    sameAs: BUSINESS_CONFIG.platforms.map((p) => p.url),
+  };
+
+  if (profile?.nationalPhoneNumber) {
+    localBusiness.telephone = profile.nationalPhoneNumber;
+  }
+  if (profile?.googleMapsUri) {
+    localBusiness.hasMap = profile.googleMapsUri;
+  }
+  // Honest AggregateRating rule: ONLY emit when verified live data exists
+  if (
+    profile &&
+    profile.source !== 'static_config' &&
+    typeof profile.rating === 'number' &&
+    typeof profile.userRatingCount === 'number' &&
+    profile.userRatingCount > 0
+  ) {
+    localBusiness.aggregateRating = {
+      '@type': 'AggregateRating',
+      ratingValue: profile.rating,
+      reviewCount: profile.userRatingCount,
+    };
+  }
+
+  const scripts = [
+    `<script type="application/ld+json">${JSON.stringify(localBusiness)}</script>`,
+  ];
+
+  if (meta.faqJsonLd) {
+    const faqSchema = {
+      '@context': 'https://schema.org',
+      '@type': 'FAQPage',
+      mainEntity: BUSINESS_CONFIG.faqItems.map((item) => ({
+        '@type': 'Question',
+        name: item.question,
+        acceptedAnswer: {
+          '@type': 'Answer',
+          text: item.answer,
+        },
+      })),
+    };
+    scripts.push(`<script type="application/ld+json">${JSON.stringify(faqSchema)}</script>`);
+  }
+
+  return scripts.join('\n    ');
+}
+
+export function injectSsrHtml(
+  template: string,
+  pathname: string,
+  baseUrl: string,
+  profile: GoogleBusinessProfileData | null
+): string {
+  const meta = getRouteMeta(pathname);
+  const canonicalUrl = `${baseUrl.replace(/\/+$/, '')}${meta.canonicalPath}`;
+  const jsonLd = buildJsonLd(meta, baseUrl.replace(/\/+$/, ''), profile);
+  const bodyContent = `${buildNavHtml()}<main>${meta.bodyHtml}</main>${buildFooterHtml()}`;
+
+  return template
+    .replace(
+      /<!--SSR_TITLE-->[\s\S]*?<!--\/SSR_TITLE-->/,
+      escapeHtml(meta.title)
+    )
+    .replace(
+      /<!--SSR_DESC-->[\s\S]*?<!--\/SSR_DESC-->/,
+      escapeHtml(meta.description)
+    )
+    .replace(
+      /<!--SSR_ROBOTS-->[\s\S]*?<!--\/SSR_ROBOTS-->/,
+      escapeHtml(meta.robots)
+    )
+    .replace(
+      /<!--SSR_CANONICAL-->[\s\S]*?<!--\/SSR_CANONICAL-->/,
+      escapeHtml(canonicalUrl)
+    )
+    .replace(
+      /<!--SSR_OG_TITLE-->[\s\S]*?<!--\/SSR_OG_TITLE-->/,
+      escapeHtml(meta.title)
+    )
+    .replace(
+      /<!--SSR_OG_DESC-->[\s\S]*?<!--\/SSR_OG_DESC-->/,
+      escapeHtml(meta.description)
+    )
+    .replace(
+      /<!--SSR_OG_URL-->[\s\S]*?<!--\/SSR_OG_URL-->/,
+      escapeHtml(canonicalUrl)
+    )
+    .replace(
+      /<!--SSR_TW_TITLE-->[\s\S]*?<!--\/SSR_TW_TITLE-->/,
+      escapeHtml(meta.title)
+    )
+    .replace(
+      /<!--SSR_TW_DESC-->[\s\S]*?<!--\/SSR_TW_DESC-->/,
+      escapeHtml(meta.description)
+    )
+    .replace(
+      /<!--SSR_JSONLD-->[\s\S]*?<!--\/SSR_JSONLD-->/,
+      jsonLd
+    )
+    .replace(
+      /<!--SSR_BODY-->[\s\S]*?<!--\/SSR_BODY-->/,
+      bodyContent
+    );
+}
+
+export function buildRobotsTxt(baseUrl: string): string {
+  const origin = baseUrl.replace(/\/+$/, '');
+  return [
+    'User-agent: *',
+    'Allow: /',
+    'Disallow: /admin',
+    'Disallow: /admin/login',
+    'Disallow: /api/',
+    '',
+    `Sitemap: ${origin}/sitemap.xml`,
+    '',
+  ].join('\n');
+}
+
+export function buildSitemapXml(baseUrl: string): string {
+  const origin = baseUrl.replace(/\/+$/, '');
+  const now = new Date().toISOString().split('T')[0];
+  const paths = [
+    { path: '/', priority: '1.0', changefreq: 'weekly' },
+    { path: '/about', priority: '0.9', changefreq: 'monthly' },
+    { path: '/styles', priority: '0.8', changefreq: 'monthly' },
+    { path: '/aftercare', priority: '0.8', changefreq: 'monthly' },
+    { path: '/healing-timeline', priority: '0.8', changefreq: 'monthly' },
+    { path: '/faq', priority: '0.7', changefreq: 'monthly' },
+    { path: '/privacy-policy', priority: '0.3', changefreq: 'yearly' },
+    { path: '/terms', priority: '0.3', changefreq: 'yearly' },
+  ];
+
+  const urls = paths
+    .map(
+      (p) => `  <url>
+    <loc>${escapeHtml(`${origin}${p.path}`)}</loc>
+    <lastmod>${now}</lastmod>
+    <changefreq>${p.changefreq}</changefreq>
+    <priority>${p.priority}</priority>
+  </url>`
+    )
+    .join('\n');
+
+  return `<?xml version="1.0" encoding="UTF-8"?>
+<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
+${urls}
+</urlset>
+`;
+}

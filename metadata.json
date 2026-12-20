@@ -1,0 +1,6 @@
+{
+  "name": "RainSmiles Ink (Pty) Ltd",
+  "description": "Custom story-driven tattoo studio in Riversands, Midrand, Johannesburg. Smiles Forged in Pain — book private sessions with manual EFT verification.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

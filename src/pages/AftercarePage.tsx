@@ -1,0 +1,116 @@
+import { ArrowRight } from 'lucide-react';
+import { BUSINESS_CONFIG } from '../config/business.ts';
+import { Link } from '../lib/router.tsx';
+import { AdSlot } from '../components/AdSlot.tsx';
+
+const CARE_SECTIONS = [
+  {
+    period: 'Hours 1 – 24',
+    title: 'First Wash & Protective Wrap Care',
+    body: 'Follow your artist’s exact timing before removing your studio wrap. Wash your hands thoroughly first, then gently cleanse the tattoo using lukewarm running water and a mild fragrance-free antibacterial soap. Avoid washcloths or scrubbing. Pat dry delicately with a clean single-use paper towel and let the skin breathe for 15 to 20 minutes.',
+  },
+  {
+    period: 'Days 2 – 7',
+    title: 'Consistent Cleansing & Breathable Hydration',
+    body: 'Cleanse the area twice daily (morning and evening). Apply a whisper-thin layer of recommended fragrance-free ointment or balm — the tattoo should feel lightly supple, never shiny, suffocated, or greasy. Over-moisturizing traps heat and can cloud crisp fine-line detail.',
+  },
+  {
+    period: 'Days 8 – 14',
+    title: 'Flaking, Mild Itching & Gentle Protection',
+    body: 'Thin translucent flakes will shed naturally as surface skin regenerates. Never pick, peel, or scratch scabs — pulling ink prematurely leaves uneven gaps. If itching becomes distracting, gently pat the skin with a clean palm or apply a tiny layer of plain fragrance-free lotion.',
+  },
+  {
+    period: 'Weeks 3+ & Long-Term',
+    title: 'Sun Protection & Pigment Longevity',
+    body: 'Once fully closed, apply broad-spectrum SPF 30 or SPF 50 daily whenever your tattoo is exposed to Johannesburg sun. Keeping skin hydrated and shielded from UV light preserves crisp blackwork contrast and delicate botanical shading for years.',
+  },
+];
+
+const AVOID_LIST = [
+  'Do not swim in pools, rivers, oceans, or soak in hot baths until completely healed (minimum 2–3 weeks).',
+  'Avoid heavy gym sweating, steam rooms, and saunas during the first 7–10 days.',
+  'Never expose a fresh tattoo to direct sunlight or apply sunscreen before the skin has closed.',
+  'Avoid tight synthetic fabrics rubbing directly across fresh linework.',
+  'Do not use scented soaps, exfoliants, alcohol wipes, or petroleum-heavy balms.',
+];
+
+export function AftercarePage({ onOpenBooking }: { onOpenBooking: () => void }) {
+  return (
+    <article className="mx-auto max-w-4xl px-4 py-14 sm:px-6 lg:px-8 lg:py-20">
+      <header className="border-b border-[#D4A857]/25 pb-8">
+        <p className="text-xs font-medium tracking-[0.18em] text-[#D4A857]">
+          CLIENT CARE MANUAL
+        </p>
+        <h1 className="mt-2 font-display text-3xl font-bold text-[#F6EFE0] sm:text-4xl">
+          Tattoo Aftercare Guide
+        </h1>
+        <p className="mt-4 max-w-2xl text-sm leading-relaxed text-[#C7B897] sm:text-base">
+          How you care for your skin after leaving our Riversands, Midrand studio shapes how crisply your tattoo settles over the coming weeks and years.
+        </p>
+      </header>
+
+      <div className="mt-12 space-y-10">
+        {CARE_SECTIONS.map((item) => (
+          <section key={item.period} className="border-b border-[#D4A857]/15 pb-8">
+            <p className="font-mono text-xs uppercase tracking-[0.14em] text-[#D4A857]">
+              {item.period}
+            </p>
+            <h2 className="mt-2 font-display text-xl font-semibold text-[#F6EFE0]">
+              {item.title}
+            </h2>
+            <p className="mt-3 text-[15px] leading-[1.75] text-[#C7B897]">{item.body}</p>
+          </section>
+        ))}
+
+        <AdSlot slotName="aftercare-editorial" format="horizontal" />
+
+        <section className="border border-[#D4A857]/25 bg-[#0B1F3D]/70 p-6 sm:p-8">
+          <h2 className="font-display text-xl font-semibold text-[#EED084]">
+            What to Avoid During Healing
+          </h2>
+          <ul className="mt-4 space-y-3 text-sm leading-relaxed text-[#F6EFE0]/90">
+            {AVOID_LIST.map((line) => (
+              <li key={line} className="flex gap-3">
+                <span className="mt-1.5 h-1.5 w-1.5 shrink-0 rounded-full bg-[#D4A857]" aria-hidden="true" />
+                <span>{line}</span>
+              </li>
+            ))}
+          </ul>
+        </section>
+
+        <section className="text-sm leading-relaxed text-[#C7B897]">
+          <h2 className="font-display text-lg font-semibold text-[#F6EFE0]">
+            When to Seek Medical Advice
+          </h2>
+          <p className="mt-2">
+            Mild redness and warmth are expected during the first 48 hours. If you notice spreading heat, worsening swelling, fever, foul odor, or unusual discharge, consult a qualified healthcare professional promptly. This guide provides general studio aftercare information and is not medical advice.
+          </p>
+          <p className="mt-3">
+            Questions about your piece from {BUSINESS_CONFIG.brandName}? Contact{' '}
+            <a href={`mailto:${BUSINESS_CONFIG.contact.email}`} className="text-[#EED084] underline underline-offset-4">
+              {BUSINESS_CONFIG.contact.email}
+            </a>
+            .
+          </p>
+        </section>
+
+        <div className="flex flex-wrap items-center gap-4 pt-4">
+          <Link
+            to="/healing-timeline"
+            className="inline-flex items-center gap-1.5 text-sm font-medium text-[#EED084] hover:text-[#F6EFE0]"
+          >
+            View Day 1–30 Healing Timeline
+            <ArrowRight className="h-4 w-4" aria-hidden="true" />
+          </Link>
+          <button
+            type="button"
+            onClick={onOpenBooking}
+            className="rounded-sm border border-[#D4A857]/55 px-5 py-2.5 text-xs font-semibold tracking-[0.08em] text-[#EED084] hover:bg-[#D4A857] hover:text-[#06142B]"
+          >
+            BOOK SESSION
+          </button>
+        </div>
+      </div>
+    </article>
+  );
+}

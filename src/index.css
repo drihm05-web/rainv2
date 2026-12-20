@@ -1,0 +1,161 @@
+@import "tailwindcss";
+
+@theme {
+  --color-canvas: #06142B;
+  --color-surface: #0B1F3D;
+  --color-surface-elevated: #0F274A;
+  --color-gold: #D4A857;
+  --color-gold-bright: #EED084;
+  --color-bronze: #8F6426;
+  --color-ink: #F6EFE0;
+  --color-ink-muted: #C7B897;
+  --color-status-confirmed: #10B981;
+  --color-status-pending: #F59E0B;
+  --color-status-rejected: #F43F5E;
+
+  --font-display: "Cinzel", Georgia, serif;
+  --font-editorial: "Cormorant Garamond", Georgia, serif;
+  --font-sans: "Manrope", system-ui, -apple-system, sans-serif;
+  --font-mono: "IBM Plex Mono", ui-monospace, SFMono-Regular, monospace;
+}
+
+:root {
+  color-scheme: dark;
+  background-color: #06142B;
+  color: #F6EFE0;
+}
+
+html {
+  scroll-behavior: smooth;
+  background-color: #06142B;
+  font-family: var(--font-sans);
+}
+
+body {
+  background-color: #06142B;
+  color: #F6EFE0;
+  overflow-x: hidden;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+
+/* Custom hairline gold gradient utility */
+.gold-rule {
+  background: linear-gradient(90deg, transparent, rgba(212, 168, 87, 0.55), transparent);
+}
+
+.gold-rule-left {
+  background: linear-gradient(90deg, rgba(212, 168, 87, 0.6), transparent);
+}
+
+.gold-text-gradient {
+  background: linear-gradient(180deg, #F6E2A5 0%, #D4A857 55%, #A67930 100%);
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+}
+
+/* Headline reveal animation — compositor-only */
+@keyframes brushReveal {
+  0% {
+    opacity: 0;
+    transform: translate3d(0, 14px, 0);
+    clip-path: inset(0 100% 0 0);
+  }
+  100% {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+    clip-path: inset(0 0 0 0);
+  }
+}
+
+@keyframes subtleFadeUp {
+  0% {
+    opacity: 0;
+    transform: translate3d(0, 10px, 0);
+  }
+  100% {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+.animate-brush-reveal {
+  animation: brushReveal 0.85s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+.animate-fade-up {
+  animation: subtleFadeUp 0.65s cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+/* Progressive desktop-only cursor suppression only while active */
+@media (pointer: fine) and (hover: hover) and (min-width: 1024px) {
+  body.rsi-cursor-active,
+  body.rsi-cursor-active a,
+  body.rsi-cursor-active button {
+    cursor: none;
+  }
+
+  body.rsi-cursor-active input,
+  body.rsi-cursor-active textarea,
+  body.rsi-cursor-active select,
+  body.rsi-cursor-active label[for],
+  body.rsi-cursor-active [data-native-cursor="true"],
+  body.rsi-cursor-active [data-native-cursor="true"] * {
+    cursor: auto;
+  }
+
+  body.rsi-cursor-active input[type="text"],
+  body.rsi-cursor-active input[type="email"],
+  body.rsi-cursor-active input[type="tel"],
+  body.rsi-cursor-active input[type="password"],
+  body.rsi-cursor-active input[type="search"],
+  body.rsi-cursor-active textarea {
+    cursor: text;
+  }
+
+  body.rsi-cursor-active [data-native-cursor="true"] button,
+  body.rsi-cursor-active [data-native-cursor="true"] a,
+  body.rsi-cursor-active [data-native-cursor="true"] select {
+    cursor: pointer;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  html {
+    scroll-behavior: auto;
+  }
+
+  .animate-brush-reveal,
+  .animate-fade-up {
+    animation: none !important;
+    opacity: 1 !important;
+    transform: none !important;
+    clip-path: none !important;
+  }
+}
+
+/* Accessible focus outlines */
+:focus-visible {
+  outline: 2px solid #EED084;
+  outline-offset: 2px;
+}
+
+/* Elegant dark scrollbars */
+::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+
+::-webkit-scrollbar-track {
+  background: #06142B;
+}
+
+::-webkit-scrollbar-thumb {
+  background: rgba(212, 168, 87, 0.35);
+  border-radius: 4px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(212, 168, 87, 0.6);
+}
