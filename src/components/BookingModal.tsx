@@ -21,6 +21,8 @@ import {
 } from '../services/bookingApi.ts';
 import type { AvailableSlotsResponse } from '../types/studio.ts';
 import { buildClientWhatsAppHref } from './WhatsAppButton.tsx';
+import { MediaMiniEditorModal, type MediaMiniEditorResult } from './MediaMiniEditorModal.tsx';
+import { downloadBrandedDisclosurePdf } from '../utils/disclosurePdf.ts';
 
 interface BookingModalProps {
   open: boolean;
@@ -88,6 +90,7 @@ export function BookingModal({ open, onClose }: BookingModalProps) {
   const [placement, setPlacement] = useState('');
   const [storyNotes, setStoryNotes] = useState('');
   const [refFile, setRefFile] = useState<File | null>(null);
+  const [pendingRefFile, setPendingRefFile] = useState<File | null>(null);
 
   const [copied, setCopied] = useState(false);
   const [submitting, setSubmitting] = useState(false);
@@ -139,11 +142,11 @@ export function BookingModal({ open, onClose }: BookingModalProps) {
   useEffect(() => {
     if (!open) return;
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose();
+      if (e.key === 'Escape' && !pendingRefFile) onClose();
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [open, onClose]);
+  }, [open, onClose, pendingRefFile]);
 
   if (!open) return null;
 
@@ -159,15 +162,24 @@ export function BookingModal({ open, onClose }: BookingModalProps) {
 
   const handleRefChange = (e: ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0] || null;
+    e.target.value = '';
     if (!file) return;
     const msg = validateFile(file);
     if (msg) {
       setError(msg);
-      e.target.value = '';
       return;
     }
     setError(null);
-    setRefFile(file);
+    if (file.type === 'application/pdf') {
+      setRefFile(file);
+      return;
+    }
+    setPendingRefFile(file);
+  };
+
+  const handleRefEditorConfirm = (result: MediaMiniEditorResult) => {
+    setPendingRefFile(null);
+    setRefFile(result.file);
   };
 
   const copyReference = async (text: string) => {
@@ -789,7 +801,7 @@ export function BookingModal({ open, onClose }: BookingModalProps) {
                   />
                 </div>
 
-                {cms.studioSettings.consentFormUrl && (
+                {cms.studioSettings.consentFormUrl ? (
                   cms.studioSettings.consentFormUrl.startsWith('data:') ? (
                     <a
                       href={cms.studioSettings.consentFormUrl}
@@ -810,6 +822,27 @@ export function BookingModal({ open, onClose }: BookingModalProps) {
                       Download Studio Consent Form ({cms.studioSettings.consentFormName || 'PDF'})
                     </a>
                   )
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      void downloadBrandedDisclosurePdf({
+                        reference,
+                        clientName: clientName || undefined,
+                        clientEmail: clientEmail || undefined,
+                        clientPhone: clientPhone || undefined,
+                        artistName: activeArtists.find((a) => a.id === artistId)?.name,
+                        slotDate,
+                        slotTime,
+                        placement: placement || undefined,
+                        businessRegNumber: cms.studioSettings.businessRegNumber,
+                      })
+                    }
+                    className="inline-flex items-center gap-1.5 text-[11px] text-[#EED084] underline underline-offset-4 hover:text-[#F6EFE0]"
+                  >
+                    <FileDown className="h-3.5 w-3.5" aria-hidden="true" />
+                    Download Branded Studio Consent Form (PDF)
+                  </button>
                 )}
 
                 <div className="flex gap-2">
@@ -833,6 +866,14 @@ export function BookingModal({ open, onClose }: BookingModalProps) {
           </form>
         )}
       </div>
+
+      <MediaMiniEditorModal
+        file={pendingRefFile}
+        title="Crop / Adjust Tattoo Design Reference"
+        contextHint="reference"
+        onCancel={() => setPendingRefFile(null)}
+        onConfirm={handleRefEditorConfirm}
+      />
     </div>
   );
 }

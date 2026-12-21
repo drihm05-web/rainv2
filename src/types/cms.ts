@@ -78,6 +78,7 @@ export interface CmsContent {
   home: {
     heroMediaType: 'image' | 'video';
     heroBackgroundUrl: string;
+    heroPosterUrl?: string;
     heroSubtitle: string;
   };
   portfolioCategories: string[]; // Always contains at least "Main"
@@ -86,6 +87,7 @@ export interface CmsContent {
   about: {
     heroMediaType: 'image' | 'video';
     heroBackgroundUrl: string;
+    heroPosterUrl?: string;
     artistImageUrl: string;
     artistImageAlt: string;
     artistTitle: string;

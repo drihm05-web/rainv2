@@ -22,10 +22,20 @@ import {
   uploadDepositProof,
   uploadFinalBalanceProof,
 } from '../services/bookingApi.ts';
-import type { ClientBookingStatusView, DisclosureFormRecord } from '../types/studio.ts';
+import type {
+  ClientBookingStatusView,
+  DisclosureFormRecord,
+  DisclosureSignedFields,
+} from '../types/studio.ts';
+import {
+  MediaMiniEditorModal,
+  type MediaEditorContextHint,
+  type MediaMiniEditorResult,
+} from '../components/MediaMiniEditorModal.tsx';
 import { QuoteTemplate } from '../components/QuoteTemplate.tsx';
 import { SignatureCanvas } from '../components/SignatureCanvas.tsx';
 import { buildClientWhatsAppHref } from '../components/WhatsAppButton.tsx';
+import { downloadBrandedDisclosurePdf } from '../utils/disclosurePdf.ts';
 
 function fileToBase64(file: File): Promise<string> {
   return new Promise((resolve, reject) => {
@@ -80,11 +90,21 @@ export function AccountPage({ onOpenBooking }: AccountPageProps) {
   const [error, setError] = useState<string | null>(null);
   const [declineNotes, setDeclineNotes] = useState<Record<string, string>>({});
 
-  // Disclosure signing state (Path A: Digital canvas + attestation)
+  // Disclosure signing state (Path A: Digital canvas + structured fields + attestation)
   const [sigInputs, setSigInputs] = useState<Record<string, string>>({});
   const [sigCanvasMap, setSigCanvasMap] = useState<Record<string, string | null>>({});
   const [attestMap, setAttestMap] = useState<Record<string, boolean>>({});
   const [signModeMap, setSignModeMap] = useState<Record<string, 'digital' | 'upload'>>({});
+  const [fieldsMap, setFieldsMap] = useState<Record<string, DisclosureSignedFields>>({});
+  const [pdfBusyId, setPdfBusyId] = useState<string | null>(null);
+
+  // Mini-editor pending upload state
+  const [pendingUpload, setPendingUpload] = useState<{
+    file: File;
+    title: string;
+    contextHint: MediaEditorContextHint;
+    applyFile: (finalFile: File) => Promise<void>;
+  } | null>(null);
 
   const loadAccountData = useCallback(async () => {
     if (!client) return;
@@ -145,22 +165,7 @@ export function AccountPage({ onOpenBooking }: AccountPageProps) {
     }
   };
 
-  const handleProofUpload = async (
-    e: ChangeEvent<HTMLInputElement>,
-    ref: string,
-    kind: 'deposit' | 'final'
-  ) => {
-    const file = e.target.files?.[0];
-    e.target.value = '';
-    if (!file) return;
-    if (!(BUSINESS_CONFIG.bookingPolicy.allowedMimeTypes as readonly string[]).includes(file.type)) {
-      setError('Only PDF, JPG, or PNG files are accepted.');
-      return;
-    }
-    if (file.size > BUSINESS_CONFIG.bookingPolicy.maxFileSizeBytes) {
-      setError(`File must be ${BUSINESS_CONFIG.bookingPolicy.maxFileSizeLabel} or smaller.`);
-      return;
-    }
+  const executeProofUpload = async (file: File, ref: string, kind: 'deposit' | 'final') => {
     setBusyRef(ref);
     setError(null);
     setFeedback(null);
@@ -184,12 +189,67 @@ export function AccountPage({ onOpenBooking }: AccountPageProps) {
     }
   };
 
+  const handleProofUpload = async (
+    e: ChangeEvent<HTMLInputElement>,
+    ref: string,
+    kind: 'deposit' | 'final'
+  ) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    if (!(BUSINESS_CONFIG.bookingPolicy.allowedMimeTypes as readonly string[]).includes(file.type)) {
+      setError('Only PDF, JPG, or PNG files are accepted.');
+      return;
+    }
+    if (file.size > BUSINESS_CONFIG.bookingPolicy.maxFileSizeBytes) {
+      setError(`File must be ${BUSINESS_CONFIG.bookingPolicy.maxFileSizeLabel} or smaller.`);
+      return;
+    }
+    if (file.type === 'application/pdf') {
+      await executeProofUpload(file, ref, kind);
+      return;
+    }
+    setPendingUpload({
+      file,
+      title: `${kind === 'deposit' ? '50% Deposit' : 'Final Balance'} Proof of Payment (${ref})`,
+      contextHint: 'receipt',
+      applyFile: (finalFile) => executeProofUpload(finalFile, ref, kind),
+    });
+  };
+
+  const updateDiscField = <K extends keyof DisclosureSignedFields>(
+    discId: string,
+    key: K,
+    value: DisclosureSignedFields[K]
+  ) => {
+    setFieldsMap((prev) => ({
+      ...prev,
+      [discId]: {
+        ...(prev[discId] || {}),
+        [key]: value,
+      },
+    }));
+  };
+
   const handleDigitalSign = async (e: FormEvent, disc: DisclosureFormRecord) => {
     e.preventDefault();
     if (!client) return;
     const sigName = (sigInputs[disc.id] ?? `${client.firstName} ${client.lastName}`).trim();
     const attested = Boolean(attestMap[disc.id]);
     const canvasDataUrl = sigCanvasMap[disc.id] || null;
+    const fields = fieldsMap[disc.id] || {};
+    if (!fields.idOrPassport?.trim() || fields.idOrPassport.trim().length < 5) {
+      setError('Please enter your SA ID or Passport number (minimum 5 characters).');
+      return;
+    }
+    if (!fields.emergencyContactName?.trim() || !fields.emergencyContactPhone?.trim()) {
+      setError('Please provide an emergency contact name and phone number.');
+      return;
+    }
+    if (!fields.fitAndSoberConfirmed || !fields.aftercareUnderstood) {
+      setError('Please confirm the 18+/health readiness and aftercare checkboxes.');
+      return;
+    }
     if (sigName.length < 3) {
       setError('Please type your full legal name to sign the disclosure form.');
       return;
@@ -210,12 +270,40 @@ export function AccountPage({ onOpenBooking }: AccountPageProps) {
         signatureName: sigName,
         attestedConsent: true,
         signatureDataUrl: canvasDataUrl,
+        signedFields: {
+          idOrPassport: fields.idOrPassport.trim(),
+          emergencyContactName: fields.emergencyContactName.trim(),
+          emergencyContactPhone: fields.emergencyContactPhone.trim(),
+          allergiesOrConditions: (fields.allergiesOrConditions || 'None declared').trim(),
+          fitAndSoberConfirmed: true,
+          aftercareUnderstood: true,
+        },
       });
       setSigCanvasMap((prev) => ({ ...prev, [disc.id]: null }));
-      setFeedback(`Digitally signed "${disc.title}". Your signature record is stored privately.`);
+      setFeedback(`Digitally signed "${disc.title}". Your signature record and branded consent PDF are stored privately.`);
       await loadAccountData();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Could not sign disclosure form.');
+    } finally {
+      setBusyRef(null);
+    }
+  };
+
+  const executeSignedFileUpload = async (file: File, disc: DisclosureFormRecord) => {
+    setBusyRef(disc.id);
+    setError(null);
+    setFeedback(null);
+    try {
+      const base64Data = await fileToBase64(file);
+      await uploadClientSignedDisclosure(disc.id, {
+        name: file.name,
+        mimeType: file.type,
+        base64Data,
+      });
+      setFeedback(`Uploaded signed copy of "${disc.title}". Stored securely in your vault.`);
+      await loadAccountData();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Upload failed.');
     } finally {
       setBusyRef(null);
     }
@@ -236,23 +324,53 @@ export function AccountPage({ onOpenBooking }: AccountPageProps) {
       setError(`File must be ${BUSINESS_CONFIG.bookingPolicy.maxFileSizeLabel} or smaller.`);
       return;
     }
-    setBusyRef(disc.id);
-    setError(null);
-    setFeedback(null);
-    try {
-      const base64Data = await fileToBase64(file);
-      await uploadClientSignedDisclosure(disc.id, {
-        name: file.name,
-        mimeType: file.type,
-        base64Data,
-      });
-      setFeedback(`Uploaded signed copy of "${disc.title}". Stored securely in your vault.`);
-      await loadAccountData();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Upload failed.');
-    } finally {
-      setBusyRef(null);
+    if (file.type === 'application/pdf') {
+      await executeSignedFileUpload(file, disc);
+      return;
     }
+    setPendingUpload({
+      file,
+      title: `Signed Disclosure Copy (${disc.bookingReference})`,
+      contextHint: 'disclosure',
+      applyFile: (finalFile) => executeSignedFileUpload(finalFile, disc),
+    });
+  };
+
+  const handleDownloadBrandedPdf = async (disc?: DisclosureFormRecord) => {
+    if (!client) return;
+    const key = disc?.id || 'global-template';
+    setPdfBusyId(key);
+    try {
+      const matchingBooking = disc
+        ? bookings.find((b) => b.reference.toLowerCase() === disc.bookingReference.toLowerCase())
+        : bookings[0];
+      await downloadBrandedDisclosurePdf({
+        disclosure: disc || undefined,
+        reference: disc?.bookingReference || matchingBooking?.reference,
+        clientName: `${client.firstName} ${client.lastName}`.trim(),
+        clientEmail: client.email,
+        clientPhone: client.phone,
+        dateOfBirth: client.dateOfBirth,
+        artistName: matchingBooking?.artistName || BUSINESS_CONFIG.artistName,
+        slotDate: matchingBooking?.slotDate,
+        slotTime: matchingBooking?.slotTime,
+        placement: matchingBooking?.placement,
+        businessRegNumber: cms.studioSettings.businessRegNumber,
+        signatureImageDataUrl: disc?.signatureSignedUrl || null,
+        signedFields: disc?.signedFields || null,
+      });
+    } catch {
+      setError('Could not generate disclosure PDF right now.');
+    } finally {
+      setPdfBusyId(null);
+    }
+  };
+
+  const handleMiniEditorConfirm = async (result: MediaMiniEditorResult) => {
+    const task = pendingUpload;
+    setPendingUpload(null);
+    if (!task) return;
+    await task.applyFile(result.file);
   };
 
   if (authLoading) {
@@ -763,40 +881,64 @@ export function AccountPage({ onOpenBooking }: AccountPageProps) {
       {/* TAB 2: FILES / DOCUMENTS VAULT */}
       {activeTab === 'files' && (
         <section className="mt-8 space-y-5">
-          <div className="flex flex-wrap items-center justify-between gap-3 border border-[#D4A857]/25 bg-[#0B1F3D]/70 p-4 text-xs text-[#C7B897]">
-            <div className="flex items-start gap-2.5">
-              <FolderOpen className="mt-0.5 h-4 w-4 shrink-0 text-[#D4A857]" aria-hidden="true" />
-              <p>
-                Every Disclosure &amp; Consent Form assigned by the studio appears here. You may either <strong className="text-[#F6EFE0]">sign digitally on the website</strong> or <strong className="text-[#F6EFE0]">download/print &amp; upload a signed photo/scan</strong> (or bring the physical signed sheet in person). All uploaded signatures and scans are stored privately.
-              </p>
+          {/* Branded RainSmiles Ink Consent Banner */}
+          <div className="flex flex-wrap items-center justify-between gap-4 border border-[#D4A857]/35 bg-[#051024] p-5 text-xs text-[#C7B897]">
+            <div className="flex items-start gap-3">
+              <img
+                src="/assets/rainsmiles-flower-icon.png"
+                alt="RainSmiles Ink flower emblem"
+                className="h-11 w-11 shrink-0 object-contain"
+              />
+              <div>
+                <p className="font-display text-sm font-semibold tracking-[0.06em] text-[#EED084]">
+                  {BUSINESS_CONFIG.legalName} — Disclosure &amp; Consent Vault
+                </p>
+                <p className="mt-0.5 font-mono text-[10px] tracking-[0.12em] text-[#D4A857]">
+                  {BUSINESS_CONFIG.primaryTagline} · &ldquo;{BUSINESS_CONFIG.closingMotif}&rdquo;
+                </p>
+                <p className="mt-1.5 leading-relaxed">
+                  Complete assigned forms digitally on the website (fields + drawn signature + typed attestation), or download the printable branded PDF to sign by hand and upload a clear photo/scan. All documents use short-lived private signed storage links.
+                </p>
+              </div>
             </div>
-            {cms.studioSettings.consentFormUrl && (
-              cms.studioSettings.consentFormUrl.startsWith('data:') ? (
-                <a
-                  href={cms.studioSettings.consentFormUrl}
-                  download={cms.studioSettings.consentFormName || 'RainSmiles-Consent-Form.pdf'}
-                  className="inline-flex shrink-0 items-center gap-1.5 rounded-sm border border-[#D4A857]/45 px-3 py-1.5 font-semibold text-[#EED084] hover:border-[#EED084]"
-                >
-                  <FileDown className="h-3.5 w-3.5" aria-hidden="true" />
-                  Download Blank Studio Form
-                </a>
-              ) : (
-                <a
-                  href={cms.studioSettings.consentFormUrl}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="inline-flex shrink-0 items-center gap-1.5 rounded-sm border border-[#D4A857]/45 px-3 py-1.5 font-semibold text-[#EED084] hover:border-[#EED084]"
-                >
-                  <FileDown className="h-3.5 w-3.5" aria-hidden="true" />
-                  Download Blank Studio Form
-                </a>
-              )
-            )}
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                disabled={pdfBusyId === 'global-template'}
+                onClick={() => handleDownloadBrandedPdf()}
+                className="inline-flex shrink-0 items-center gap-1.5 rounded-sm bg-[#D4A857] px-3.5 py-2 font-semibold text-[#06142B] hover:bg-[#EED084] disabled:opacity-50"
+              >
+                <FileDown className="h-3.5 w-3.5" aria-hidden="true" />
+                {pdfBusyId === 'global-template' ? 'Generating PDF…' : 'Download Branded Studio PDF'}
+              </button>
+              {cms.studioSettings.consentFormUrl && (
+                cms.studioSettings.consentFormUrl.startsWith('data:') ? (
+                  <a
+                    href={cms.studioSettings.consentFormUrl}
+                    download={cms.studioSettings.consentFormName || 'RainSmiles-Custom-Consent.pdf'}
+                    className="inline-flex shrink-0 items-center gap-1.5 rounded-sm border border-[#D4A857]/45 px-3 py-2 font-semibold text-[#EED084] hover:border-[#EED084]"
+                  >
+                    <FolderOpen className="h-3.5 w-3.5" aria-hidden="true" />
+                    Studio Custom PDF
+                  </a>
+                ) : (
+                  <a
+                    href={cms.studioSettings.consentFormUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex shrink-0 items-center gap-1.5 rounded-sm border border-[#D4A857]/45 px-3 py-2 font-semibold text-[#EED084] hover:border-[#EED084]"
+                  >
+                    <FolderOpen className="h-3.5 w-3.5" aria-hidden="true" />
+                    Studio Custom PDF
+                  </a>
+                )
+              )}
+            </div>
           </div>
 
           {disclosures.length === 0 ? (
             <div className="border border-[#D4A857]/25 bg-[#0B1F3D]/60 p-10 text-center text-sm text-[#C7B897]">
-              No disclosure or consent forms have been assigned to your account yet.
+              No disclosure or consent forms have been assigned to your account yet. You can still download the printable RainSmiles Ink template above.
             </div>
           ) : (
             <div className="space-y-5">
@@ -804,6 +946,8 @@ export function AccountPage({ onOpenBooking }: AccountPageProps) {
                 const mode = signModeMap[disc.id] || 'digital';
                 const typedSig = sigInputs[disc.id] ?? `${client.firstName} ${client.lastName}`;
                 const attested = Boolean(attestMap[disc.id]);
+                const fields = fieldsMap[disc.id] || {};
+                const isAck = disc.status === 'acknowledged';
 
                 return (
                   <div
@@ -824,13 +968,15 @@ export function AccountPage({ onOpenBooking }: AccountPageProps) {
                         </p>
                       </div>
                       <span
-                        className={`font-mono text-[11px] font-semibold uppercase ${
-                          disc.status === 'acknowledged' ? 'text-[#34D399]' : 'text-[#F59E0B]'
+                        className={`rounded-sm border px-2.5 py-1 font-mono text-[10px] font-semibold uppercase ${
+                          isAck
+                            ? 'border-[#10B981]/50 bg-[#10B981]/15 text-[#34D399]'
+                            : 'border-[#F59E0B]/50 bg-[#F59E0B]/15 text-[#EED084]'
                         }`}
                       >
-                        {disc.status === 'acknowledged'
+                        {isAck
                           ? disc.completionMethod === 'printed_upload'
-                            ? 'Completed (Uploaded Copy)'
+                            ? 'Completed · Uploaded Copy'
                             : 'Signed Digitally'
                           : 'Action Required'}
                       </span>
@@ -840,49 +986,88 @@ export function AccountPage({ onOpenBooking }: AccountPageProps) {
                       {disc.instructions}
                     </p>
 
-                    <div className="flex flex-wrap items-center gap-3">
+                    <div className="flex flex-wrap items-center gap-2.5">
+                      <button
+                        type="button"
+                        disabled={pdfBusyId === disc.id}
+                        onClick={() => handleDownloadBrandedPdf(disc)}
+                        className="inline-flex items-center gap-1.5 rounded-sm border border-[#D4A857]/55 bg-[#06142B] px-3 py-1.5 font-medium text-[#EED084] hover:border-[#EED084] disabled:opacity-50"
+                      >
+                        <FileDown className="h-3.5 w-3.5" aria-hidden="true" />
+                        {pdfBusyId === disc.id
+                          ? 'Building PDF…'
+                          : isAck
+                            ? 'Download Signed Branded PDF'
+                            : 'Download Printable Branded PDF'}
+                      </button>
+
                       {disc.fileUrl && (
                         disc.fileUrl.startsWith('data:') ? (
                           <a
                             href={disc.fileUrl}
-                            download={disc.fileName || 'RainSmiles-Consent-Form.pdf'}
-                            className="inline-flex items-center gap-1.5 rounded-sm border border-[#D4A857]/40 bg-[#06142B] px-3 py-1.5 text-[#EED084] hover:border-[#EED084]"
+                            download={disc.fileName || 'RainSmiles-Custom-Consent.pdf'}
+                            className="inline-flex items-center gap-1.5 rounded-sm border border-[#D4A857]/35 bg-[#06142B] px-3 py-1.5 text-[#EED084] hover:border-[#EED084]"
                           >
                             <FileDown className="h-3.5 w-3.5" aria-hidden="true" />
-                            Download Blank PDF ({disc.fileName || 'Consent Form'})
+                            Studio Attachment ({disc.fileName || 'PDF'})
                           </a>
                         ) : (
                           <a
                             href={disc.fileUrl}
                             target="_blank"
                             rel="noopener noreferrer"
-                            className="inline-flex items-center gap-1.5 rounded-sm border border-[#D4A857]/40 bg-[#06142B] px-3 py-1.5 text-[#EED084] hover:border-[#EED084]"
+                            className="inline-flex items-center gap-1.5 rounded-sm border border-[#D4A857]/35 bg-[#06142B] px-3 py-1.5 text-[#EED084] hover:border-[#EED084]"
                           >
                             <FileDown className="h-3.5 w-3.5" aria-hidden="true" />
-                            Download Blank PDF ({disc.fileName || 'Consent Form'})
+                            Studio Attachment ({disc.fileName || 'PDF'})
                           </a>
                         )
                       )}
+
                       <button
                         type="button"
                         onClick={() => window.print()}
                         className="inline-flex items-center gap-1.5 rounded-sm border border-[#D4A857]/25 px-3 py-1.5 text-[#C7B897] hover:text-[#F6EFE0]"
                       >
                         <Printer className="h-3.5 w-3.5" aria-hidden="true" />
-                        Print Form Details
+                        Print Page
                       </button>
                     </div>
 
-                    {disc.status === 'acknowledged' ? (
+                    {isAck ? (
                       <div className="space-y-3 border-t border-[#10B981]/30 pt-3 text-[#C7B897]">
                         <p className="font-medium text-[#34D399]">
                           {disc.completionMethod === 'printed_upload'
-                            ? 'Signed printed copy received and stored securely.'
+                            ? 'Signed printed copy received and stored in your private vault.'
                             : `Digitally signed as "${disc.signatureName || 'Client'}".`}{' '}
                           {disc.acknowledgedAt
                             ? `(${new Date(disc.acknowledgedAt).toLocaleString()})`
                             : ''}
                         </p>
+                        {disc.signedFields && (
+                          <dl className="grid gap-2 border border-[#D4A857]/20 bg-[#06142B] p-3 text-[11px] sm:grid-cols-2">
+                            {disc.signedFields.idOrPassport && (
+                              <div>
+                                <dt className="text-[#C7B897]/80">ID / Passport</dt>
+                                <dd className="font-mono text-[#F6EFE0]">{disc.signedFields.idOrPassport}</dd>
+                              </div>
+                            )}
+                            {disc.signedFields.emergencyContactName && (
+                              <div>
+                                <dt className="text-[#C7B897]/80">Emergency Contact</dt>
+                                <dd className="text-[#F6EFE0]">
+                                  {disc.signedFields.emergencyContactName} ({disc.signedFields.emergencyContactPhone})
+                                </dd>
+                              </div>
+                            )}
+                            {disc.signedFields.allergiesOrConditions && (
+                              <div className="sm:col-span-2">
+                                <dt className="text-[#C7B897]/80">Allergies / Medical Notes</dt>
+                                <dd className="text-[#F6EFE0]">{disc.signedFields.allergiesOrConditions}</dd>
+                              </div>
+                            )}
+                          </dl>
+                        )}
                         {disc.signatureSignedUrl && (
                           <div className="max-w-xs overflow-hidden rounded-sm border border-[#D4A857]/30 bg-[#F6EFE0] p-2">
                             <img
@@ -897,9 +1082,13 @@ export function AccountPage({ onOpenBooking }: AccountPageProps) {
                             <a
                               href={disc.signatureSignedUrl}
                               download={`signature-${disc.bookingReference}.png`}
+                              target={disc.signatureSignedUrl.startsWith('http') ? '_blank' : undefined}
+                              rel={disc.signatureSignedUrl.startsWith('http') ? 'noopener noreferrer' : undefined}
                               className="inline-flex items-center gap-1 text-[#EED084] underline underline-offset-4"
                             >
-                              Download Signature PNG
+                              {disc.signatureSignedUrl.startsWith('http')
+                                ? 'Signature PNG (5-min signed link)'
+                                : 'Download Signature PNG'}
                             </a>
                           )}
                           {disc.signedDocumentUrl && (
@@ -918,7 +1107,7 @@ export function AccountPage({ onOpenBooking }: AccountPageProps) {
                                 rel="noopener noreferrer"
                                 className="inline-flex items-center gap-1 text-[#EED084] underline underline-offset-4"
                               >
-                                View Uploaded Signed Copy (5-min link)
+                                View Uploaded Signed Copy (5-min signed link)
                               </a>
                             )
                           )}
@@ -957,7 +1146,97 @@ export function AccountPage({ onOpenBooking }: AccountPageProps) {
                         </div>
 
                         {mode === 'digital' ? (
-                          <form onSubmit={(e) => handleDigitalSign(e, disc)} className="space-y-3">
+                          <form onSubmit={(e) => handleDigitalSign(e, disc)} className="space-y-3.5">
+                            <div className="grid gap-3 border border-[#D4A857]/25 bg-[#06142B]/80 p-3.5 sm:grid-cols-2">
+                              <div>
+                                <label htmlFor={`id-doc-${disc.id}`} className="block text-[11px] text-[#C7B897]">
+                                  SA ID / Passport Number *
+                                </label>
+                                <input
+                                  id={`id-doc-${disc.id}`}
+                                  type="text"
+                                  required
+                                  value={fields.idOrPassport || ''}
+                                  onChange={(e) => updateDiscField(disc.id, 'idOrPassport', e.target.value)}
+                                  placeholder="Required for 18+ studio verification"
+                                  className="mt-1 w-full rounded-sm border border-[#D4A857]/30 bg-[#0B1F3D] px-2.5 py-1.5 font-mono text-xs text-[#F6EFE0]"
+                                />
+                              </div>
+                              <div>
+                                <label htmlFor={`emg-name-${disc.id}`} className="block text-[11px] text-[#C7B897]">
+                                  Emergency Contact Name *
+                                </label>
+                                <input
+                                  id={`emg-name-${disc.id}`}
+                                  type="text"
+                                  required
+                                  value={fields.emergencyContactName || ''}
+                                  onChange={(e) =>
+                                    updateDiscField(disc.id, 'emergencyContactName', e.target.value)
+                                  }
+                                  placeholder="Full name of emergency contact"
+                                  className="mt-1 w-full rounded-sm border border-[#D4A857]/30 bg-[#0B1F3D] px-2.5 py-1.5 text-xs text-[#F6EFE0]"
+                                />
+                              </div>
+                              <div>
+                                <label htmlFor={`emg-phone-${disc.id}`} className="block text-[11px] text-[#C7B897]">
+                                  Emergency Contact Phone *
+                                </label>
+                                <input
+                                  id={`emg-phone-${disc.id}`}
+                                  type="tel"
+                                  required
+                                  value={fields.emergencyContactPhone || ''}
+                                  onChange={(e) =>
+                                    updateDiscField(disc.id, 'emergencyContactPhone', e.target.value)
+                                  }
+                                  placeholder="+27…"
+                                  className="mt-1 w-full rounded-sm border border-[#D4A857]/30 bg-[#0B1F3D] px-2.5 py-1.5 font-mono text-xs text-[#F6EFE0]"
+                                />
+                              </div>
+                              <div>
+                                <label htmlFor={`med-notes-${disc.id}`} className="block text-[11px] text-[#C7B897]">
+                                  Allergies / Skin Conditions / Medications
+                                </label>
+                                <input
+                                  id={`med-notes-${disc.id}`}
+                                  type="text"
+                                  value={fields.allergiesOrConditions || ''}
+                                  onChange={(e) =>
+                                    updateDiscField(disc.id, 'allergiesOrConditions', e.target.value)
+                                  }
+                                  placeholder="None declared, or list sensitivities / conditions"
+                                  className="mt-1 w-full rounded-sm border border-[#D4A857]/30 bg-[#0B1F3D] px-2.5 py-1.5 text-xs text-[#F6EFE0]"
+                                />
+                              </div>
+                              <label className="flex items-start gap-2 text-[11px] text-[#C7B897] sm:col-span-2">
+                                <input
+                                  type="checkbox"
+                                  checked={Boolean(fields.fitAndSoberConfirmed)}
+                                  onChange={(e) =>
+                                    updateDiscField(disc.id, 'fitAndSoberConfirmed', e.target.checked)
+                                  }
+                                  className="mt-0.5 accent-[#D4A857]"
+                                />
+                                <span>
+                                  I confirm I am 18+, sober, well-nourished, and medically fit to undergo tattooing.
+                                </span>
+                              </label>
+                              <label className="flex items-start gap-2 text-[11px] text-[#C7B897] sm:col-span-2">
+                                <input
+                                  type="checkbox"
+                                  checked={Boolean(fields.aftercareUnderstood)}
+                                  onChange={(e) =>
+                                    updateDiscField(disc.id, 'aftercareUnderstood', e.target.checked)
+                                  }
+                                  className="mt-0.5 accent-[#D4A857]"
+                                />
+                                <span>
+                                  I understand the studio&apos;s aftercare commitment, healing variability, and 72-hour deposit policy.
+                                </span>
+                              </label>
+                            </div>
+
                             <SignatureCanvas
                               disabled={busyRef === disc.id}
                               onChange={(dataUrl) =>
@@ -993,7 +1272,7 @@ export function AccountPage({ onOpenBooking }: AccountPageProps) {
                                 className="mt-0.5 accent-[#D4A857]"
                               />
                               <span>
-                                I confirm I am 18+, have read the disclosure instructions carefully, and agree that this digital signature, typed name, timestamp, IP, and browser audit record represent my consent.
+                                I confirm I am 18+, have read the RainSmiles Ink disclosure carefully, and agree that this digital signature, typed name, timestamp, IP, and browser audit record represent my binding consent.
                               </span>
                             </label>
                             <button
@@ -1007,7 +1286,7 @@ export function AccountPage({ onOpenBooking }: AccountPageProps) {
                         ) : (
                           <div className="space-y-2.5">
                             <p className="text-[11px] text-[#C7B897]">
-                              Download and print the blank form above, sign it by hand, and upload a clear PDF scan or phone photo (JPG/PNG, max 5 MB). Alternatively, bring the signed paper sheet to your appointment and staff will record it.
+                              Download and print the branded PDF above, sign it by hand, and upload a clear PDF scan or phone photo (JPG/PNG, max 5 MB). Photo scans can be cropped or kept unaltered in one click.
                             </p>
                             <label className="flex cursor-pointer items-center justify-center gap-2 rounded-sm border border-dashed border-[#D4A857]/55 bg-[#06142B]/70 px-4 py-4 text-xs text-[#EED084] hover:border-[#EED084]">
                               <Upload className="h-4 w-4" aria-hidden="true" />
@@ -1081,6 +1360,13 @@ export function AccountPage({ onOpenBooking }: AccountPageProps) {
           </p>
         </section>
       )}
+      <MediaMiniEditorModal
+        file={pendingUpload?.file || null}
+        title={pendingUpload?.title}
+        contextHint={pendingUpload?.contextHint}
+        onCancel={() => setPendingUpload(null)}
+        onConfirm={handleMiniEditorConfirm}
+      />
     </article>
   );
 }

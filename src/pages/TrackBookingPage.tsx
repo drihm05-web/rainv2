@@ -12,6 +12,11 @@ import {
 import type { ClientBookingStatusView } from '../types/studio.ts';
 import { QuoteTemplate } from '../components/QuoteTemplate.tsx';
 import { buildClientWhatsAppHref } from '../components/WhatsAppButton.tsx';
+import {
+  MediaMiniEditorModal,
+  type MediaMiniEditorResult,
+} from '../components/MediaMiniEditorModal.tsx';
+import { downloadBrandedDisclosurePdf } from '../utils/disclosurePdf.ts';
 
 function fileToBase64(file: File): Promise<string> {
   return new Promise((resolve, reject) => {
@@ -45,6 +50,10 @@ export function TrackBookingPage() {
   const [message, setMessage] = useState<string | null>(null);
   const [declineNote, setDeclineNote] = useState('');
   const [popFile, setPopFile] = useState<File | null>(null);
+  const [pendingReceiptEdit, setPendingReceiptEdit] = useState<{
+    target: 'deposit' | 'final';
+    file: File;
+  } | null>(null);
   const [copied, setCopied] = useState(false);
 
   const loadRef = async (rawRef: string) => {
@@ -100,6 +109,7 @@ export function TrackBookingPage() {
 
   const handlePopSelect = (e: ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0] || null;
+    e.target.value = '';
     if (!file) return;
     if (!(BUSINESS_CONFIG.bookingPolicy.allowedMimeTypes as readonly string[]).includes(file.type)) {
       setError('Only PDF, JPG, or PNG files are accepted.');
@@ -110,7 +120,11 @@ export function TrackBookingPage() {
       return;
     }
     setError(null);
-    setPopFile(file);
+    if (file.type === 'application/pdf') {
+      setPopFile(file);
+      return;
+    }
+    setPendingReceiptEdit({ target: 'deposit', file });
   };
 
   const handleUploadPop = async (e: FormEvent) => {
@@ -139,18 +153,8 @@ export function TrackBookingPage() {
     }
   };
 
-  const handleFinalPopSelect = async (e: ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    e.target.value = '';
-    if (!booking || !file) return;
-    if (!(BUSINESS_CONFIG.bookingPolicy.allowedMimeTypes as readonly string[]).includes(file.type)) {
-      setError('Only PDF, JPG, or PNG files are accepted.');
-      return;
-    }
-    if (file.size > BUSINESS_CONFIG.bookingPolicy.maxFileSizeBytes) {
-      setError(`File must be ${BUSINESS_CONFIG.bookingPolicy.maxFileSizeLabel} or smaller.`);
-      return;
-    }
+  const uploadFinalProofFile = async (file: File) => {
+    if (!booking) return;
     setBusy(true);
     setError(null);
     setMessage(null);
@@ -170,6 +174,36 @@ export function TrackBookingPage() {
     } finally {
       setBusy(false);
     }
+  };
+
+  const handleFinalPopSelect = async (e: ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!booking || !file) return;
+    if (!(BUSINESS_CONFIG.bookingPolicy.allowedMimeTypes as readonly string[]).includes(file.type)) {
+      setError('Only PDF, JPG, or PNG files are accepted.');
+      return;
+    }
+    if (file.size > BUSINESS_CONFIG.bookingPolicy.maxFileSizeBytes) {
+      setError(`File must be ${BUSINESS_CONFIG.bookingPolicy.maxFileSizeLabel} or smaller.`);
+      return;
+    }
+    if (file.type === 'application/pdf') {
+      await uploadFinalProofFile(file);
+      return;
+    }
+    setPendingReceiptEdit({ target: 'final', file });
+  };
+
+  const handleReceiptEditorConfirm = async (result: MediaMiniEditorResult) => {
+    const current = pendingReceiptEdit;
+    setPendingReceiptEdit(null);
+    if (!current) return;
+    if (current.target === 'deposit') {
+      setPopFile(result.file);
+      return;
+    }
+    await uploadFinalProofFile(result.file);
   };
 
   const copyText = async (val: string) => {
@@ -460,17 +494,37 @@ export function TrackBookingPage() {
           )}
 
           <div className="flex flex-wrap items-center justify-between gap-3 border-t border-[#D4A857]/15 pt-4 text-xs">
-            {cms.studioSettings.consentFormUrl && (
-              <a
-                href={cms.studioSettings.consentFormUrl}
-                target="_blank"
-                rel="noopener noreferrer"
+            <div className="flex flex-wrap items-center gap-4">
+              <button
+                type="button"
+                onClick={() =>
+                  void downloadBrandedDisclosurePdf({
+                    reference: booking.reference,
+                    clientName: booking.clientName,
+                    artistName: booking.artistName,
+                    slotDate: booking.slotDate,
+                    slotTime: booking.slotTime,
+                    placement: booking.placement,
+                    businessRegNumber: cms.studioSettings.businessRegNumber,
+                  })
+                }
                 className="inline-flex items-center gap-1.5 text-[#EED084] hover:underline"
               >
                 <FileDown className="h-3.5 w-3.5" aria-hidden="true" />
-                Consent Form ({cms.studioSettings.consentFormName || 'PDF'})
-              </a>
-            )}
+                Download Branded Disclosure PDF
+              </button>
+              {cms.studioSettings.consentFormUrl && (
+                <a
+                  href={cms.studioSettings.consentFormUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center gap-1.5 text-[#C7B897] hover:text-[#EED084] hover:underline"
+                >
+                  <FileDown className="h-3.5 w-3.5" aria-hidden="true" />
+                  Studio Template ({cms.studioSettings.consentFormName || 'PDF'})
+                </a>
+              )}
+            </div>
             {waHref && (
               <a
                 href={waHref}
@@ -485,6 +539,18 @@ export function TrackBookingPage() {
           </div>
         </div>
       )}
+
+      <MediaMiniEditorModal
+        file={pendingReceiptEdit?.file ?? null}
+        title={
+          pendingReceiptEdit?.target === 'final'
+            ? 'Review / Crop Final Balance Receipt'
+            : 'Review / Crop Deposit Proof of Payment'
+        }
+        contextHint="receipt"
+        onCancel={() => setPendingReceiptEdit(null)}
+        onConfirm={handleReceiptEditorConfirm}
+      />
     </article>
   );
 }

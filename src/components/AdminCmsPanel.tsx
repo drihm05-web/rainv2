@@ -22,6 +22,11 @@ import type {
   PortfolioEntry,
 } from '../types/cms.ts';
 import { AboutPreviewContent } from '../pages/AboutPage.tsx';
+import {
+  MediaMiniEditorModal,
+  type MediaEditorContextHint,
+  type MediaMiniEditorResult,
+} from './MediaMiniEditorModal.tsx';
 
 type CmsSubTab = 'site' | 'settings' | 'scheduling' | 'portfolio' | 'healed' | 'about' | 'faq';
 
@@ -110,6 +115,17 @@ export function AdminCmsPanel() {
   const [newCategory, setNewCategory] = useState('');
   const [renameTargets, setRenameTargets] = useState<Record<string, string>>({});
 
+  // Pending media mini-editor state
+  const [pendingMediaEdit, setPendingMediaEdit] = useState<{
+    key: string;
+    file: File;
+    contextHint: MediaEditorContextHint;
+    onUrl: (
+      url: string,
+      meta?: { mimeType: string; originalName: string; posterUrl?: string }
+    ) => void;
+  } | null>(null);
+
   // Schedule editor inputs
   const [newSlotTime, setNewSlotTime] = useState('12:00');
   const [newBlackoutDate, setNewBlackoutDate] = useState('');
@@ -126,10 +142,45 @@ export function AdminCmsPanel() {
     setStatusMsg(null);
   };
 
+  const performUpload = async (
+    key: string,
+    file: File,
+    onUrl: (
+      url: string,
+      meta?: { mimeType: string; originalName: string; posterUrl?: string }
+    ) => void,
+    posterDataUrl?: string | null
+  ) => {
+    setUploadingKey(key);
+    try {
+      const dataUrl = await readFileAsDataUrl(file);
+      const result = await uploadAdminMedia(dataUrl, file.name);
+      let posterUrl: string | undefined;
+      if (posterDataUrl) {
+        const posterRes = await uploadAdminMedia(posterDataUrl, `${key}-poster.jpg`);
+        posterUrl = posterRes.url;
+      }
+      onUrl(result.url, {
+        mimeType: result.mimeType || file.type,
+        originalName: result.originalName || file.name,
+        posterUrl,
+      });
+      setDirty(true);
+      setStatusMsg('File uploaded. Click "SAVE ALL CHANGES" to publish.');
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Upload failed.');
+    } finally {
+      setUploadingKey(null);
+    }
+  };
+
   const handleUpload = async (
     key: string,
     file: File,
-    onUrl: (url: string, meta?: { mimeType: string; originalName: string }) => void,
+    onUrl: (
+      url: string,
+      meta?: { mimeType: string; originalName: string; posterUrl?: string }
+    ) => void,
     mode: 'image' | 'hero' | 'pdf' = 'image'
   ) => {
     setErrorMsg(null);
@@ -160,21 +211,23 @@ export function AdminCmsPanel() {
       );
       return;
     }
-    setUploadingKey(key);
-    try {
-      const dataUrl = await readFileAsDataUrl(file);
-      const result = await uploadAdminMedia(dataUrl, file.name);
-      onUrl(result.url, {
-        mimeType: result.mimeType || file.type,
-        originalName: result.originalName || file.name,
+    if (mode !== 'pdf' && file.type !== 'application/pdf') {
+      setPendingMediaEdit({
+        key,
+        file,
+        contextHint: mode === 'hero' ? 'hero' : 'gallery',
+        onUrl,
       });
-      setDirty(true);
-      setStatusMsg('File uploaded. Click "SAVE ALL CHANGES" to publish.');
-    } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Upload failed.');
-    } finally {
-      setUploadingKey(null);
+      return;
     }
+    await performUpload(key, file, onUrl, null);
+  };
+
+  const handleConfirmMediaEdit = async (result: MediaMiniEditorResult) => {
+    const active = pendingMediaEdit;
+    setPendingMediaEdit(null);
+    if (!active) return;
+    await performUpload(active.key, result.file, active.onUrl, result.posterDataUrl);
   };
 
   const handleSave = async () => {
@@ -445,6 +498,7 @@ export function AdminCmsPanel() {
               ) : draft.home.heroMediaType === 'video' ? (
                 <video
                   src={draft.home.heroBackgroundUrl}
+                  poster={draft.home.heroPosterUrl || undefined}
                   autoPlay
                   loop
                   muted
@@ -476,6 +530,9 @@ export function AdminCmsPanel() {
                           ...prev.home,
                           heroBackgroundUrl: url,
                           heroMediaType: meta?.mimeType?.startsWith('video/') ? 'video' : 'image',
+                          heroPosterUrl:
+                            meta?.posterUrl ??
+                            (meta?.mimeType?.startsWith('video/') ? prev.home.heroPosterUrl : ''),
                         },
                       })),
                     'hero'
@@ -488,7 +545,12 @@ export function AdminCmsPanel() {
                   onClick={() =>
                     mutateDraft((prev) => ({
                       ...prev,
-                      home: { ...prev.home, heroBackgroundUrl: '', heroMediaType: 'image' },
+                      home: {
+                        ...prev.home,
+                        heroBackgroundUrl: '',
+                        heroMediaType: 'image',
+                        heroPosterUrl: '',
+                      },
                     }))
                   }
                   className="inline-flex items-center gap-1 rounded-sm border border-[#F43F5E]/40 px-2.5 py-1.5 text-[11px] text-[#F43F5E] hover:bg-[#F43F5E]/10"
@@ -1720,6 +1782,9 @@ export function AdminCmsPanel() {
                             ...prev.about,
                             heroBackgroundUrl: url,
                             heroMediaType: meta?.mimeType?.startsWith('video/') ? 'video' : 'image',
+                            heroPosterUrl:
+                              meta?.posterUrl ??
+                              (meta?.mimeType?.startsWith('video/') ? prev.about.heroPosterUrl : ''),
                           },
                         })),
                       'hero'
@@ -1732,7 +1797,12 @@ export function AdminCmsPanel() {
                     onClick={() =>
                       mutateDraft((prev) => ({
                         ...prev,
-                        about: { ...prev.about, heroBackgroundUrl: '', heroMediaType: 'image' },
+                        about: {
+                          ...prev.about,
+                          heroBackgroundUrl: '',
+                          heroMediaType: 'image',
+                          heroPosterUrl: '',
+                        },
                       }))
                     }
                     className="inline-flex items-center gap-1 rounded-sm border border-[#F43F5E]/40 px-2.5 py-1.5 text-[11px] text-[#F43F5E] hover:bg-[#F43F5E]/10"
@@ -2084,6 +2154,18 @@ export function AdminCmsPanel() {
           )}
         </div>
       )}
+
+      <MediaMiniEditorModal
+        file={pendingMediaEdit?.file ?? null}
+        title={
+          pendingMediaEdit?.contextHint === 'hero'
+            ? 'Edit Hero Background / Video Poster'
+            : 'Edit Studio Gallery Photo'
+        }
+        contextHint={pendingMediaEdit?.contextHint ?? 'gallery'}
+        onCancel={() => setPendingMediaEdit(null)}
+        onConfirm={handleConfirmMediaEdit}
+      />
     </div>
   );
 }

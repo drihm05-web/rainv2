@@ -42,6 +42,7 @@ export function HomePage({ profile, profileLoading, onOpenBooking }: HomePagePro
               <video
                 key={cms.home.heroBackgroundUrl}
                 src={cms.home.heroBackgroundUrl}
+                poster={cms.home.heroPosterUrl || undefined}
                 autoPlay
                 loop
                 muted

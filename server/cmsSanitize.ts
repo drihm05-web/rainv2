@@ -205,6 +205,11 @@ export function sanitizeCmsContent(input: unknown): CmsContent {
         rawHome.heroBackgroundUrl,
         def.home.heroBackgroundUrl
       ),
+      heroPosterUrl: sanitizeOptionalMediaUrl(
+        'heroPosterUrl' in rawHome,
+        rawHome.heroPosterUrl,
+        ''
+      ),
       heroSubtitle: String(rawHome.heroSubtitle ?? def.home.heroSubtitle).trim().slice(0, 500),
     },
     portfolioCategories: uniqueCategories,
@@ -216,6 +221,11 @@ export function sanitizeCmsContent(input: unknown): CmsContent {
         'heroBackgroundUrl' in rawAbout,
         rawAbout.heroBackgroundUrl,
         def.about.heroBackgroundUrl
+      ),
+      heroPosterUrl: sanitizeOptionalMediaUrl(
+        'heroPosterUrl' in rawAbout,
+        rawAbout.heroPosterUrl,
+        ''
       ),
       artistImageUrl: sanitizeOptionalMediaUrl(
         'artistImageUrl' in rawAbout,

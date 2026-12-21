@@ -535,47 +535,46 @@ async function saveEdgeClient(env: CloudflareEnv, client: StoredEdgeClient): Pro
   }
 }
 
-async function readEdgeDisclosures(env: CloudflareEnv): Promise<DisclosureFormRecord[]> {
-  if (hasSupabaseService(env)) {
-    try {
-      const res = await fetch(
-        sbUrl(env, '/rest/v1/disclosures?select=*&order=sent_at.desc&limit=500'),
-        { headers: supabaseHeaders(env) }
-      );
-      if (res.ok) {
-        const rows = (await res.json()) as Array<Record<string, unknown>>;
-        return rows.map((r) => ({
-          id: String(r.id),
-          bookingId: r.booking_id ? String(r.booking_id) : null,
-          bookingReference: String(r.booking_reference || ''),
-          clientId: r.client_id ? String(r.client_id) : null,
-          clientEmail: String(r.client_email || '').toLowerCase(),
-          title: String(r.title || ''),
-          instructions: String(r.instructions || ''),
-          fileUrl: String(r.file_url || ''),
-          fileName: String(r.file_name || ''),
-          status: r.status === 'acknowledged' ? 'acknowledged' : 'sent',
-          completionMethod:
-            r.completion_method === 'printed_upload'
-              ? 'printed_upload'
-              : r.completion_method === 'digital'
-              ? 'digital'
-              : null,
-          sentAt: String(r.sent_at || ''),
-          sentBy: String(r.sent_by || 'admin'),
-          acknowledgedAt: r.acknowledged_at ? String(r.acknowledged_at) : null,
-          signatureName: r.signature_name ? String(r.signature_name) : null,
-          attestedConsent: Boolean(r.attested_consent),
-          requiresBeforeSession: r.requires_before_session !== false,
-          signedIp: r.signed_ip ? String(r.signed_ip) : null,
-          signedUserAgent: r.signed_user_agent ? String(r.signed_user_agent) : null,
-          signatureSignedUrl: r.signature_data_url ? String(r.signature_data_url) : null,
-          signedDocumentUrl: r.signed_document_url ? String(r.signed_document_url) : null,
-        }));
+async function resolveDisclosureSignedUrls(
+  env: CloudflareEnv,
+  list: DisclosureFormRecord[]
+): Promise<DisclosureFormRecord[]> {
+  if (!hasSupabaseService(env)) return list;
+  const resolveRef = async (raw?: string | null): Promise<string | null> => {
+    if (!raw) return null;
+    const sbMatch = raw.match(/^sb:\/\/(proofs-of-payment|booking-references)\/(.+)$/);
+    if (!sbMatch) return raw;
+    const signed = await createSupabaseSignedUrl(
+      env,
+      sbMatch[1] as 'proofs-of-payment' | 'booking-references',
+      sbMatch[2]!
+    );
+    return signed || null;
+  };
+
+  return Promise.all(
+    list.map(async (d) => ({
+      ...d,
+      signatureSignedUrl: await resolveRef(d.signatureSignedUrl),
+      signedDocumentUrl: await resolveRef(d.signedDocumentUrl),
+    }))
+  );
+}
+
+async function readEdgeDisclosuresRaw(env: CloudflareEnv): Promise<DisclosureFormRecord[]> {
+  let metaOverlay = new Map<string, DisclosureFormRecord>();
+  if (env.PROFILE_CACHE) {
+    const cached = await env.PROFILE_CACHE.get(DISCLOSURES_KV_KEY).catch(() => null);
+    if (cached) {
+      try {
+        const parsed = JSON.parse(cached) as DisclosureFormRecord[];
+        metaOverlay = new Map(parsed.map((d) => [d.id, d]));
+      } catch {
+        // ignore
       }
-    } catch {
-      // fall through
     }
+  }
+  if (hasSupabaseService(env)) {
     try {
       const sysRes = await fetch(
         sbUrl(
@@ -587,24 +586,73 @@ async function readEdgeDisclosures(env: CloudflareEnv): Promise<DisclosureFormRe
       if (sysRes.ok) {
         const rows = (await sysRes.json()) as Array<{ details?: string }>;
         if (rows[0]?.details) {
-          return JSON.parse(rows[0].details) as DisclosureFormRecord[];
+          const parsed = JSON.parse(rows[0].details) as DisclosureFormRecord[];
+          for (const d of parsed) {
+            if (!metaOverlay.has(d.id)) metaOverlay.set(d.id, d);
+          }
         }
+      }
+    } catch {
+      // ignore
+    }
+    try {
+      const res = await fetch(
+        sbUrl(env, '/rest/v1/disclosures?select=*&order=sent_at.desc&limit=500'),
+        { headers: supabaseHeaders(env) }
+      );
+      if (res.ok) {
+        const rows = (await res.json()) as Array<Record<string, unknown>>;
+        return rows.map((r) => {
+          const id = String(r.id);
+          const extra = metaOverlay.get(id);
+          return {
+            id,
+            bookingId: r.booking_id ? String(r.booking_id) : null,
+            bookingReference: String(r.booking_reference || ''),
+            clientId: r.client_id ? String(r.client_id) : null,
+            clientEmail: String(r.client_email || '').toLowerCase(),
+            title: String(r.title || ''),
+            instructions: String(r.instructions || ''),
+            fileUrl: String(r.file_url || ''),
+            fileName: String(r.file_name || ''),
+            status: r.status === 'acknowledged' ? 'acknowledged' : 'sent',
+            completionMethod:
+              r.completion_method === 'printed_upload'
+                ? 'printed_upload'
+                : r.completion_method === 'digital'
+                ? 'digital'
+                : null,
+            sentAt: String(r.sent_at || ''),
+            sentBy: String(r.sent_by || 'admin'),
+            acknowledgedAt: r.acknowledged_at ? String(r.acknowledged_at) : null,
+            signatureName: r.signature_name ? String(r.signature_name) : null,
+            attestedConsent: Boolean(r.attested_consent),
+            requiresBeforeSession: r.requires_before_session !== false,
+            signedFields: extra?.signedFields ?? null,
+            signedIp: r.signed_ip ? String(r.signed_ip) : null,
+            signedUserAgent: r.signed_user_agent ? String(r.signed_user_agent) : null,
+            signatureSignedUrl: r.signature_data_url
+              ? String(r.signature_data_url)
+              : extra?.signatureSignedUrl ?? null,
+            signedDocumentUrl: r.signed_document_url
+              ? String(r.signed_document_url)
+              : extra?.signedDocumentUrl ?? null,
+          };
+        });
       }
     } catch {
       // fall through
     }
   }
-  if (env.PROFILE_CACHE) {
-    const cached = await env.PROFILE_CACHE.get(DISCLOSURES_KV_KEY).catch(() => null);
-    if (cached) {
-      try {
-        return JSON.parse(cached) as DisclosureFormRecord[];
-      } catch {
-        return [];
-      }
-    }
+  if (metaOverlay.size > 0) {
+    return Array.from(metaOverlay.values());
   }
   return [];
+}
+
+async function readEdgeDisclosures(env: CloudflareEnv): Promise<DisclosureFormRecord[]> {
+  const raw = await readEdgeDisclosuresRaw(env);
+  return resolveDisclosureSignedUrls(env, raw);
 }
 
 async function persistEdgeDisclosures(
@@ -2100,6 +2148,7 @@ async function handleApiInner(
       signatureName?: string;
       attestedConsent?: boolean;
       signatureDataUrl?: string | null;
+      signedFields?: Record<string, unknown> | null;
     };
     const signatureName = String(body.signatureName || '').trim().slice(0, 120);
     if (signatureName.length < 3 || !body.attestedConsent) {
@@ -2108,7 +2157,7 @@ async function handleApiInner(
         400
       );
     }
-    const all = await readEdgeDisclosures(env);
+    const all = await readEdgeDisclosuresRaw(env);
     const idx = all.findIndex((d) => d.id === discId);
     if (idx === -1) return jsonResponse({ error: 'Disclosure form not found.' }, 404);
     const disc = all[idx]!;
@@ -2121,6 +2170,32 @@ async function handleApiInner(
       request.headers.get('x-forwarded-for')?.split(',')[0]?.trim() ||
       'unknown';
     const userAgent = String(request.headers.get('user-agent') || '').slice(0, 240);
+    const sanitizedFields =
+      body.signedFields && typeof body.signedFields === 'object'
+        ? {
+            idOrPassport: String(body.signedFields.idOrPassport || '').trim().slice(0, 60),
+            emergencyContactName: String(body.signedFields.emergencyContactName || '').trim().slice(0, 100),
+            emergencyContactPhone: String(body.signedFields.emergencyContactPhone || '').trim().slice(0, 40),
+            allergiesOrConditions: String(body.signedFields.allergiesOrConditions || '').trim().slice(0, 400),
+            fitAndSoberConfirmed: Boolean(body.signedFields.fitAndSoberConfirmed),
+            aftercareUnderstood: Boolean(body.signedFields.aftercareUnderstood),
+          }
+        : null;
+
+    let storedSigRef: string | null = body.signatureDataUrl ? String(body.signatureDataUrl) : null;
+    if (storedSigRef && hasSupabaseService(env)) {
+      try {
+        const uploaded = await uploadToSupabaseBucket(env, 'booking-references', {
+          name: `signature-${disc.bookingReference}.png`,
+          mimeType: 'image/png',
+          base64Data: storedSigRef,
+        });
+        storedSigRef = `sb://booking-references/${uploaded.path}`;
+      } catch {
+        // fallback cleanly to stored data URL if bucket upload fails
+      }
+    }
+
     const updated: DisclosureFormRecord = {
       ...disc,
       status: 'acknowledged',
@@ -2128,7 +2203,8 @@ async function handleApiInner(
       acknowledgedAt: now,
       signatureName,
       attestedConsent: true,
-      signatureSignedUrl: body.signatureDataUrl ? String(body.signatureDataUrl) : null,
+      signedFields: sanitizedFields,
+      signatureSignedUrl: storedSigRef,
       signedIp: clientIp,
       signedUserAgent: userAgent,
     };
@@ -2144,7 +2220,7 @@ async function handleApiInner(
           acknowledged_at: now,
           signature_name: signatureName,
           attested_consent: true,
-          signature_data_url: body.signatureDataUrl || null,
+          signature_data_url: storedSigRef,
           signed_ip: clientIp,
           signed_user_agent: userAgent,
         }),
@@ -2159,7 +2235,8 @@ async function handleApiInner(
       summary: `${signatureName} digitally signed and attested "${updated.title}" for reference ${updated.bookingReference}.`,
       trackingUrl: `${url.origin}/admin`,
     });
-    return jsonResponse(updated);
+    const [resolved] = await resolveDisclosureSignedUrls(env, [updated]);
+    return jsonResponse(resolved || updated);
   }
 
   const clientDiscUploadMatch = pathname.match(/^\/api\/client\/disclosures\/([^/]+)\/upload-signed$/);
@@ -2174,7 +2251,7 @@ async function handleApiInner(
     if (!body.signedDocument?.base64Data) {
       return jsonResponse({ error: 'Please attach a signed disclosure scan or photo.' }, 400);
     }
-    const all = await readEdgeDisclosures(env);
+    const all = await readEdgeDisclosuresRaw(env);
     const idx = all.findIndex((d) => d.id === discId);
     if (idx === -1) return jsonResponse({ error: 'Disclosure form not found.' }, 404);
     const disc = all[idx]!;
@@ -2187,12 +2264,24 @@ async function handleApiInner(
       request.headers.get('x-forwarded-for')?.split(',')[0]?.trim() ||
       'unknown';
     const userAgent = String(request.headers.get('user-agent') || '').slice(0, 240);
+    let storedDocRef = String(body.signedDocument.base64Data);
+    if (hasSupabaseService(env)) {
+      try {
+        const uploaded = await uploadToSupabaseBucket(env, 'booking-references', body.signedDocument);
+        storedDocRef = `sb://booking-references/${uploaded.path}`;
+      } catch (err) {
+        return jsonResponse(
+          { error: err instanceof Error ? err.message : 'Unable to store signed disclosure copy.' },
+          400
+        );
+      }
+    }
     const updated: DisclosureFormRecord = {
       ...disc,
       status: 'acknowledged',
       completionMethod: 'printed_upload',
       acknowledgedAt: now,
-      signedDocumentUrl: String(body.signedDocument.base64Data),
+      signedDocumentUrl: storedDocRef,
       signedIp: clientIp,
       signedUserAgent: userAgent,
     };
@@ -2206,7 +2295,7 @@ async function handleApiInner(
           status: 'acknowledged',
           completion_method: 'printed_upload',
           acknowledged_at: now,
-          signed_document_url: String(body.signedDocument.base64Data),
+          signed_document_url: storedDocRef,
           signed_ip: clientIp,
           signed_user_agent: userAgent,
         }),
@@ -2221,7 +2310,8 @@ async function handleApiInner(
       summary: `Client uploaded signed printed disclosure "${updated.title}" for reference ${updated.bookingReference}.`,
       trackingUrl: `${url.origin}/admin`,
     });
-    return jsonResponse(updated);
+    const [resolved] = await resolveDisclosureSignedUrls(env, [updated]);
+    return jsonResponse(resolved || updated);
   }
 
   // --- Auth Status ---
@@ -2920,7 +3010,7 @@ async function handleApiInner(
       const safeFileName = body.fileName
         ? String(body.fileName)
         : body.useStudioConsentPdf
-        ? edgeCms.studioSettings.consentFormName || 'Consent-Form.pdf'
+        ? edgeCms.studioSettings.consentFormName || `RainSmiles-Ink-Disclosure-${String(bk.reference)}.pdf`
         : '';
       const now = new Date().toISOString();
       const record: DisclosureFormRecord = {
@@ -2942,7 +3032,7 @@ async function handleApiInner(
         attestedConsent: false,
         requiresBeforeSession: body.requiresBeforeSession !== false,
       };
-      const all = await readEdgeDisclosures(env);
+      const all = await readEdgeDisclosuresRaw(env);
       all.unshift(record);
       await persistEdgeDisclosures(env, all);
       if (hasSupabaseService(env)) {
@@ -2970,7 +3060,7 @@ async function handleApiInner(
         reference: record.bookingReference,
         toClientEmail: record.clientEmail,
         subject: `Disclosure Form for Your Session — ${record.bookingReference}`,
-        summary: `RainSmiles Ink sent you "${record.title}". Sign digitally in your Client Account Files Vault or upload a signed copy.`,
+        summary: `RainSmiles Ink sent you "${record.title}". Sign digitally in your Client Account Files Vault or download/print and upload a signed copy.`,
         trackingUrl: `${url.origin}/account`,
       });
       return jsonResponse(record, 201);
@@ -2985,16 +3075,28 @@ async function handleApiInner(
       if (!body.signedDocument?.base64Data) {
         return jsonResponse({ error: 'Signed document file is required.' }, 400);
       }
-      const all = await readEdgeDisclosures(env);
+      const all = await readEdgeDisclosuresRaw(env);
       const idx = all.findIndex((d) => d.id === discId);
       if (idx === -1) return jsonResponse({ error: 'Disclosure form not found.' }, 404);
       const now = new Date().toISOString();
+      let storedDocRef = String(body.signedDocument.base64Data);
+      if (hasSupabaseService(env)) {
+        try {
+          const uploaded = await uploadToSupabaseBucket(env, 'booking-references', body.signedDocument);
+          storedDocRef = `sb://booking-references/${uploaded.path}`;
+        } catch (err) {
+          return jsonResponse(
+            { error: err instanceof Error ? err.message : 'Unable to store signed copy.' },
+            400
+          );
+        }
+      }
       const updated: DisclosureFormRecord = {
         ...all[idx]!,
         status: 'acknowledged',
         completionMethod: 'printed_upload',
         acknowledgedAt: now,
-        signedDocumentUrl: String(body.signedDocument.base64Data),
+        signedDocumentUrl: storedDocRef,
       };
       all[idx] = updated;
       await persistEdgeDisclosures(env, all);
@@ -3006,17 +3108,18 @@ async function handleApiInner(
             status: 'acknowledged',
             completion_method: 'printed_upload',
             acknowledged_at: now,
-            signed_document_url: String(body.signedDocument.base64Data),
+            signed_document_url: storedDocRef,
           }),
         }).catch(() => {});
       }
-      return jsonResponse(updated);
+      const [resolved] = await resolveDisclosureSignedUrls(env, [updated]);
+      return jsonResponse(resolved || updated);
     }
 
     const delDiscMatch = pathname.match(/^\/api\/admin\/disclosures\/([^/]+)$/);
     if (delDiscMatch && request.method === 'DELETE') {
       const discId = delDiscMatch[1]!;
-      const all = await readEdgeDisclosures(env);
+      const all = await readEdgeDisclosuresRaw(env);
       await persistEdgeDisclosures(
         env,
         all.filter((d) => d.id !== discId)

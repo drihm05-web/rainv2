@@ -76,6 +76,15 @@ export interface ClientAccountProfile {
   createdAt: string;
 }
 
+export interface DisclosureSignedFields {
+  idOrPassport?: string;
+  emergencyContactName?: string;
+  emergencyContactPhone?: string;
+  allergiesOrConditions?: string;
+  fitAndSoberConfirmed?: boolean;
+  aftercareUnderstood?: boolean;
+}
+
 export interface DisclosureFormRecord {
   id: string;
   bookingId: string | null;
@@ -94,6 +103,7 @@ export interface DisclosureFormRecord {
   signatureName: string | null;
   attestedConsent?: boolean;
   requiresBeforeSession?: boolean;
+  signedFields?: DisclosureSignedFields | null;
   signatureImageMeta?: UploadedFileMeta | null;
   signedDocumentMeta?: UploadedFileMeta | null;
   signedIp?: string | null;

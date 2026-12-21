@@ -1288,6 +1288,21 @@ async function startServer(): Promise<void> {
         'unknown';
       const userAgent = String(req.headers['user-agent'] || '').slice(0, 240);
 
+      const rawFields =
+        req.body?.signedFields && typeof req.body.signedFields === 'object'
+          ? (req.body.signedFields as Record<string, unknown>)
+          : null;
+      const sanitizedFields = rawFields
+        ? {
+            idOrPassport: String(rawFields.idOrPassport || '').trim().slice(0, 60),
+            emergencyContactName: String(rawFields.emergencyContactName || '').trim().slice(0, 100),
+            emergencyContactPhone: String(rawFields.emergencyContactPhone || '').trim().slice(0, 40),
+            allergiesOrConditions: String(rawFields.allergiesOrConditions || '').trim().slice(0, 400),
+            fitAndSoberConfirmed: Boolean(rawFields.fitAndSoberConfirmed),
+            aftercareUnderstood: Boolean(rawFields.aftercareUnderstood),
+          }
+        : null;
+
       const updated = await mutateStore((state) => {
         const disc = state.disclosures.find((d) => d.id === req.params.id);
         if (!disc) throw new Error('NOT_FOUND');
@@ -1303,6 +1318,7 @@ async function startServer(): Promise<void> {
         disc.acknowledgedAt = now;
         disc.signatureName = signatureName;
         disc.attestedConsent = true;
+        disc.signedFields = sanitizedFields;
         disc.signedIp = clientIp;
         disc.signedUserAgent = userAgent;
         if (signatureImageMeta) {
@@ -1854,7 +1870,7 @@ async function startServer(): Promise<void> {
         const safeFileName = uploadedUrl
           ? uploadedName || 'Disclosure.pdf'
           : useStudioConsentPdf
-          ? state.cms.studioSettings.consentFormName || 'Consent-Form.pdf'
+          ? state.cms.studioSettings.consentFormName || `RainSmiles-Ink-Disclosure-${booking.reference}.pdf`
           : '';
 
         const now = new Date().toISOString();

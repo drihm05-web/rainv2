@@ -402,6 +402,7 @@ export async function acknowledgeDisclosureForm(
     signatureName: string;
     attestedConsent: boolean;
     signatureDataUrl?: string | null;
+    signedFields?: import('../types/studio.ts').DisclosureSignedFields | null;
   }
 ): Promise<import('../types/studio.ts').DisclosureFormRecord> {
   const res = await fetch(`/api/client/disclosures/${encodeURIComponent(id)}/acknowledge`, {

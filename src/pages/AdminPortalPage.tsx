@@ -44,13 +44,20 @@ import type {
   AuditLogEntry,
   BlockedSlot,
   BookingStatus,
+  DisclosureFormRecord,
   GoogleBusinessProfileData,
 } from '../types/studio.ts';
 import { MonogramIcon } from '../components/MonogramIcon.tsx';
 import { AdminCmsPanel } from '../components/AdminCmsPanel.tsx';
 import { AdminGoogleCalendarTab } from '../components/AdminGoogleCalendarTab.tsx';
+import {
+  MediaMiniEditorModal,
+  type MediaEditorContextHint,
+  type MediaMiniEditorResult,
+} from '../components/MediaMiniEditorModal.tsx';
 import { QuoteTemplate } from '../components/QuoteTemplate.tsx';
 import { buildClientWhatsAppHref } from '../components/WhatsAppButton.tsx';
+import { downloadBrandedDisclosurePdf } from '../utils/disclosurePdf.ts';
 
 type AdminTab = 'queue' | 'cms' | 'schedules' | 'calendar' | 'clients' | 'audit' | 'google';
 
@@ -159,13 +166,23 @@ export function AdminPortalPage() {
   const [notifSaving, setNotifSaving] = useState(false);
   const [notifTesting, setNotifTesting] = useState(false);
 
-  // Disclosure form composer state
-  const [disclosureTitle, setDisclosureTitle] = useState('Studio Tattoo Consent & Disclosure Form');
+  // Disclosure form composer & quote dispatch state
+  const [disclosureTitle, setDisclosureTitle] = useState('RainSmiles Ink Studio Consent & Disclosure Form');
   const [disclosureInstructions, setDisclosureInstructions] = useState(
-    'Please review the studio consent document carefully, confirm you are 18+ and fit to be tattooed, and sign with your full legal name before your session.'
+    'Please review the RainSmiles Ink consent document carefully, complete your ID/emergency & health fields, and sign with your full legal name before your tattoo session.'
   );
   const [disclosureAttachConsent, setDisclosureAttachConsent] = useState(true);
+  const [sendDisclosureWithQuote, setSendDisclosureWithQuote] = useState(true);
   const [disclosureBusy, setDisclosureBusy] = useState(false);
+  const [pdfBusyId, setPdfBusyId] = useState<string | null>(null);
+
+  // Mini-editor pending upload state
+  const [pendingAdminMedia, setPendingAdminMedia] = useState<{
+    file: File;
+    title: string;
+    contextHint: MediaEditorContextHint;
+    applyFile: (finalFile: File) => Promise<void> | void;
+  } | null>(null);
 
   useEffect(() => {
     fetchAuthStatus()
@@ -324,8 +341,21 @@ export function AdminPortalPage() {
     setActionBusy(true);
     try {
       const updated = await issueAdminQuote(detail.id, Math.round(total), quoteNotesInput.trim());
+      let discNote = '';
+      if (sendDisclosureWithQuote && (!detail.disclosures || detail.disclosures.length === 0)) {
+        try {
+          await sendAdminDisclosureForm(detail.id, {
+            title: disclosureTitle.trim() || 'RainSmiles Ink Studio Consent & Disclosure Form',
+            instructions: disclosureInstructions.trim(),
+            useStudioConsentPdf: true,
+          });
+          discNote = ' Branded disclosure form also dispatched to client account.';
+        } catch {
+          // quote succeeded even if disclosure fails
+        }
+      }
       setFeedback(
-        `Issued quote R${updated.quotedTotalZar} for ${detail.reference} (${updated.depositPercent}% deposit: R${updated.depositZar}).`
+        `Issued quote R${updated.quotedTotalZar} for ${detail.reference} (${updated.depositPercent}% deposit: R${updated.depositZar}).${discNote}`
       );
       await refreshSelected(detail.id);
     } catch (err) {
@@ -377,7 +407,16 @@ export function AdminPortalPage() {
       return;
     }
     setActionError(null);
-    setReceiptFile(file);
+    if (file.type === 'application/pdf') {
+      setReceiptFile(file);
+      return;
+    }
+    setPendingAdminMedia({
+      file,
+      title: `Final Balance Receipt (${detail?.reference || ''})`,
+      contextHint: 'receipt',
+      applyFile: (finalFile) => setReceiptFile(finalFile),
+    });
   };
 
   const handleCompleteSession = async (e: FormEvent) => {
@@ -525,12 +564,33 @@ export function AdminPortalPage() {
       await sendAdminDisclosureForm(detail.id, {
         title: disclosureTitle.trim(),
         instructions: disclosureInstructions.trim(),
-        useStudioConsentPdf: Boolean(disclosureAttachConsent && cms.studioSettings.consentFormUrl),
+        useStudioConsentPdf: disclosureAttachConsent,
       });
-      setFeedback(`Sent disclosure form to ${detail.clientEmail} for ${detail.reference}.`);
+      setFeedback(`Sent branded disclosure form to ${detail.clientEmail} for ${detail.reference}.`);
       await refreshSelected(detail.id);
     } catch (err) {
       setActionError(err instanceof Error ? err.message : 'Could not send disclosure form.');
+    } finally {
+      setDisclosureBusy(false);
+    }
+  };
+
+  const executeAdminSignedUpload = async (file: File, disclosureId: string) => {
+    if (!detail) return;
+    setDisclosureBusy(true);
+    setActionError(null);
+    setFeedback(null);
+    try {
+      const base64Data = await fileToBase64(file);
+      await uploadAdminSignedDisclosure(disclosureId, {
+        name: file.name,
+        mimeType: file.type,
+        base64Data,
+      });
+      setFeedback(`Uploaded signed in-person copy for ${detail.reference}.`);
+      await refreshSelected(detail.id);
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : 'Could not upload signed copy.');
     } finally {
       setDisclosureBusy(false);
     }
@@ -551,22 +611,41 @@ export function AdminPortalPage() {
       setActionError('Signed disclosure file exceeds the 5 MB limit.');
       return;
     }
-    setDisclosureBusy(true);
-    setActionError(null);
-    setFeedback(null);
+    if (file.type === 'application/pdf') {
+      await executeAdminSignedUpload(file, disclosureId);
+      return;
+    }
+    setPendingAdminMedia({
+      file,
+      title: `Signed In-Person Consent Scan (${detail.reference})`,
+      contextHint: 'disclosure',
+      applyFile: (finalFile) => executeAdminSignedUpload(finalFile, disclosureId),
+    });
+  };
+
+  const handleDownloadAdminBrandedPdf = async (form?: DisclosureFormRecord) => {
+    if (!detail) return;
+    const key = form?.id || 'admin-blank-preview';
+    setPdfBusyId(key);
     try {
-      const base64Data = await fileToBase64(file);
-      await uploadAdminSignedDisclosure(disclosureId, {
-        name: file.name,
-        mimeType: file.type,
-        base64Data,
+      await downloadBrandedDisclosurePdf({
+        disclosure: form || undefined,
+        reference: detail.reference,
+        clientName: detail.clientName,
+        clientEmail: detail.clientEmail,
+        clientPhone: detail.clientPhone,
+        artistName: detail.artistName,
+        slotDate: detail.slotDate,
+        slotTime: detail.slotTime,
+        placement: detail.placement,
+        businessRegNumber: cms.studioSettings.businessRegNumber,
+        signatureImageDataUrl: form?.signatureSignedUrl || null,
+        signedFields: form?.signedFields || null,
       });
-      setFeedback(`Uploaded signed in-person copy for ${detail.reference}.`);
-      await refreshSelected(detail.id);
-    } catch (err) {
-      setActionError(err instanceof Error ? err.message : 'Could not upload signed copy.');
+    } catch {
+      setActionError('Could not generate branded disclosure PDF.');
     } finally {
-      setDisclosureBusy(false);
+      setPdfBusyId(null);
     }
   };
 
@@ -580,6 +659,13 @@ export function AdminPortalPage() {
     } catch (err) {
       setActionError(err instanceof Error ? err.message : 'Could not remove disclosure form.');
     }
+  };
+
+  const handleAdminMiniEditorConfirm = async (result: MediaMiniEditorResult) => {
+    const task = pendingAdminMedia;
+    setPendingAdminMedia(null);
+    if (!task) return;
+    await task.applyFile(result.file);
   };
 
   const handleLogout = async () => {
@@ -1095,6 +1181,19 @@ export function AdminPortalPage() {
                           className="mt-1 w-full rounded-sm border border-[#D4A857]/30 bg-[#0B1F3D] px-2.5 py-1.5 text-xs text-[#F6EFE0]"
                         />
                       </div>
+                      {detail.status === 'awaiting_quotation' && (!detail.disclosures || detail.disclosures.length === 0) && (
+                        <label className="flex items-start gap-2 text-[11px] text-[#C7B897]">
+                          <input
+                            type="checkbox"
+                            checked={sendDisclosureWithQuote}
+                            onChange={(e) => setSendDisclosureWithQuote(e.target.checked)}
+                            className="mt-0.5 accent-[#D4A857]"
+                          />
+                          <span>
+                            Also send Branded RainSmiles Ink Disclosure &amp; Consent Form to client&apos;s account when issuing quote
+                          </span>
+                        </label>
+                      )}
                       <button
                         type="submit"
                         disabled={actionBusy}
@@ -1345,151 +1444,201 @@ export function AdminPortalPage() {
 
                   {/* Disclosure & Consent Forms (Available on ALL statuses including Awaiting Quote) */}
                   <div className="space-y-3 border border-[#D4A857]/30 bg-[#06142B] p-4">
-                    <div className="flex items-center justify-between gap-2">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
                       <div className="flex items-center gap-2">
                         <FileText className="h-3.5 w-3.5 text-[#D4A857]" aria-hidden="true" />
                         <h3 className="font-mono text-[11px] uppercase tracking-[0.12em] text-[#EED084]">
                           Disclosure &amp; Consent Forms
                         </h3>
                       </div>
-                      <span className="text-[10px] text-[#C7B897]">Required before tattooing</span>
+                      <button
+                        type="button"
+                        disabled={pdfBusyId === 'admin-blank-preview'}
+                        onClick={() => handleDownloadAdminBrandedPdf()}
+                        className="inline-flex items-center gap-1 rounded-sm border border-[#D4A857]/40 px-2.5 py-1 text-[10px] text-[#EED084] hover:border-[#EED084] disabled:opacity-50"
+                      >
+                        <Download className="h-3 w-3" aria-hidden="true" />
+                        {pdfBusyId === 'admin-blank-preview' ? 'Generating…' : 'Preview Branded PDF'}
+                      </button>
                     </div>
 
                     {detail.disclosures && detail.disclosures.length > 0 ? (
                       <ul className="space-y-2">
-                        {detail.disclosures.map((form) => (
-                          <li
-                            key={form.id}
-                            className="space-y-1.5 border border-[#D4A857]/20 bg-[#0B1F3D]/70 p-2.5 text-[11px]"
-                          >
-                            <div className="flex items-start justify-between gap-2">
-                              <div>
-                                <p className="font-medium text-[#F6EFE0]">{form.title}</p>
-                                <p className="mt-0.5 font-mono text-[10px]">
-                                  {form.status === 'acknowledged' ? (
-                                    <span className="text-[#34D399]">
-                                      {form.completionMethod === 'printed_upload'
-                                        ? 'SIGNED (UPLOADED COPY)'
-                                        : `SIGNED DIGITALLY by ${form.signatureName}`}{' '}
-                                      ·{' '}
-                                      {form.acknowledgedAt
-                                        ? new Date(form.acknowledgedAt).toLocaleString()
-                                        : ''}
+                        {detail.disclosures.map((form) => {
+                          const isAck = form.status === 'acknowledged';
+                          return (
+                            <li
+                              key={form.id}
+                              className="space-y-2 border border-[#D4A857]/20 bg-[#0B1F3D]/70 p-2.5 text-[11px]"
+                            >
+                              <div className="flex items-start justify-between gap-2">
+                                <div>
+                                  <p className="font-medium text-[#F6EFE0]">{form.title}</p>
+                                  <div className="mt-1 flex flex-wrap items-center gap-1.5">
+                                    <span
+                                      className={`rounded-sm border px-1.5 py-0.5 font-mono text-[9px] font-semibold uppercase ${
+                                        isAck
+                                          ? 'border-[#10B981]/50 bg-[#10B981]/15 text-[#34D399]'
+                                          : 'border-[#F59E0B]/50 bg-[#F59E0B]/15 text-[#EED084]'
+                                      }`}
+                                    >
+                                      {isAck
+                                        ? form.completionMethod === 'printed_upload'
+                                          ? 'SIGNED · UPLOADED COPY'
+                                          : `SIGNED DIGITALLY · ${form.signatureName}`
+                                        : 'SENT · AWAITING SIGNATURE'}
                                     </span>
-                                  ) : (
-                                    <span className="text-[#EED084]">
-                                      SENT · Awaiting digital sign or printed copy
+                                    {form.acknowledgedAt && (
+                                      <span className="font-mono text-[9px] text-[#C7B897]">
+                                        {new Date(form.acknowledgedAt).toLocaleString()}
+                                      </span>
+                                    )}
+                                  </div>
+                                  {form.signedIp && (
+                                    <p className="mt-0.5 font-mono text-[9px] text-[#C7B897]/80">
+                                      Audit IP: {form.signedIp}
+                                    </p>
+                                  )}
+                                </div>
+                                <button
+                                  type="button"
+                                  onClick={() => handleDeleteDisclosure(form.id)}
+                                  aria-label="Remove disclosure form"
+                                  className="text-[#C7B897] hover:text-[#F43F5E]"
+                                >
+                                  <Trash2 className="h-3.5 w-3.5" />
+                                </button>
+                              </div>
+
+                              {form.signedFields && (
+                                <div className="grid gap-1 border border-[#D4A857]/15 bg-[#06142B] p-2 text-[10px] text-[#C7B897]">
+                                  {form.signedFields.idOrPassport && (
+                                    <span>
+                                      ID/Passport: <strong className="font-mono text-[#F6EFE0]">{form.signedFields.idOrPassport}</strong>
                                     </span>
                                   )}
-                                </p>
-                                {form.signedIp && (
-                                  <p className="font-mono text-[9px] text-[#C7B897]/80">
-                                    Audit IP: {form.signedIp}
-                                  </p>
+                                  {form.signedFields.emergencyContactName && (
+                                    <span>
+                                      Emergency: <strong className="text-[#F6EFE0]">{form.signedFields.emergencyContactName} ({form.signedFields.emergencyContactPhone})</strong>
+                                    </span>
+                                  )}
+                                  {form.signedFields.allergiesOrConditions && (
+                                    <span>
+                                      Medical/Allergies: <strong className="text-[#F6EFE0]">{form.signedFields.allergiesOrConditions}</strong>
+                                    </span>
+                                  )}
+                                </div>
+                              )}
+
+                              {form.signatureSignedUrl && (
+                                <div className="max-w-[220px] overflow-hidden rounded-sm border border-[#D4A857]/25 bg-[#F6EFE0] p-1.5">
+                                  <img
+                                    src={form.signatureSignedUrl}
+                                    alt={`Signature for ${form.bookingReference}`}
+                                    className="h-14 w-full object-contain"
+                                  />
+                                </div>
+                              )}
+
+                              <div className="flex flex-wrap items-center gap-3">
+                                <button
+                                  type="button"
+                                  disabled={pdfBusyId === form.id}
+                                  onClick={() => handleDownloadAdminBrandedPdf(form)}
+                                  className="inline-flex items-center gap-1 text-[10px] text-[#EED084] hover:underline disabled:opacity-50"
+                                >
+                                  <Download className="h-3 w-3" aria-hidden="true" />
+                                  {pdfBusyId === form.id
+                                    ? 'Building PDF…'
+                                    : isAck
+                                      ? 'Download Signed Branded PDF'
+                                      : 'Download Branded PDF'}
+                                </button>
+                                {form.fileUrl && (
+                                  form.fileUrl.startsWith('data:') ? (
+                                    <a
+                                      href={form.fileUrl}
+                                      download={form.fileName || 'Consent-Form.pdf'}
+                                      className="inline-flex items-center gap-1 text-[10px] text-[#C7B897] hover:underline"
+                                    >
+                                      Custom Attachment ({form.fileName || 'PDF'})
+                                    </a>
+                                  ) : (
+                                    <a
+                                      href={form.fileUrl}
+                                      target="_blank"
+                                      rel="noopener noreferrer"
+                                      className="inline-flex items-center gap-1 text-[10px] text-[#C7B897] hover:underline"
+                                    >
+                                      Custom Attachment ({form.fileName || 'PDF'})
+                                      <ExternalLink className="h-2.5 w-2.5" />
+                                    </a>
+                                  )
+                                )}
+                                {form.signatureSignedUrl && (
+                                  form.signatureSignedUrl.startsWith('data:') ? (
+                                    <a
+                                      href={form.signatureSignedUrl}
+                                      download={`signature-${form.bookingReference}.png`}
+                                      className="inline-flex items-center gap-1 text-[10px] text-[#34D399] hover:underline"
+                                    >
+                                      Download Signature PNG
+                                    </a>
+                                  ) : (
+                                    <a
+                                      href={form.signatureSignedUrl}
+                                      target="_blank"
+                                      rel="noopener noreferrer"
+                                      className="inline-flex items-center gap-1 text-[10px] text-[#34D399] hover:underline"
+                                    >
+                                      Signature PNG (5m signed link)
+                                      <ExternalLink className="h-2.5 w-2.5" />
+                                    </a>
+                                  )
+                                )}
+                                {form.signedDocumentUrl && (
+                                  form.signedDocumentUrl.startsWith('data:') ? (
+                                    <a
+                                      href={form.signedDocumentUrl}
+                                      download={`signed-copy-${form.bookingReference}`}
+                                      className="inline-flex items-center gap-1 text-[10px] text-[#34D399] hover:underline"
+                                    >
+                                      Download Signed Copy
+                                    </a>
+                                  ) : (
+                                    <a
+                                      href={form.signedDocumentUrl}
+                                      target="_blank"
+                                      rel="noopener noreferrer"
+                                      className="inline-flex items-center gap-1 text-[10px] text-[#34D399] hover:underline"
+                                    >
+                                      Signed Copy (5m signed link)
+                                      <ExternalLink className="h-2.5 w-2.5" />
+                                    </a>
+                                  )
                                 )}
                               </div>
-                              <button
-                                type="button"
-                                onClick={() => handleDeleteDisclosure(form.id)}
-                                aria-label="Remove disclosure form"
-                                className="text-[#C7B897] hover:text-[#F43F5E]"
-                              >
-                                <Trash2 className="h-3.5 w-3.5" />
-                              </button>
-                            </div>
-                            {form.signatureSignedUrl && (
-                              <div className="max-w-[220px] overflow-hidden rounded-sm border border-[#D4A857]/25 bg-[#F6EFE0] p-1.5">
-                                <img
-                                  src={form.signatureSignedUrl}
-                                  alt={`Signature for ${form.bookingReference}`}
-                                  className="h-14 w-full object-contain"
+
+                              <label className="mt-1 inline-flex cursor-pointer items-center gap-1.5 rounded-sm border border-[#D4A857]/30 px-2 py-1 text-[10px] text-[#EED084] hover:border-[#EED084]">
+                                <Upload className="h-3 w-3" aria-hidden="true" />
+                                {isAck
+                                  ? 'Replace with in-person scan/photo'
+                                  : 'Upload signed in-person scan/photo'}
+                                <input
+                                  type="file"
+                                  accept="application/pdf,image/jpeg,image/png"
+                                  disabled={disclosureBusy}
+                                  onChange={(e) => handleAdminSignedDisclosureUpload(e, form.id)}
+                                  className="sr-only"
                                 />
-                              </div>
-                            )}
-                            <div className="flex flex-wrap items-center gap-3">
-                              {form.fileUrl && (
-                                form.fileUrl.startsWith('data:') ? (
-                                  <a
-                                    href={form.fileUrl}
-                                    download={form.fileName || 'Consent-Form.pdf'}
-                                    className="inline-flex items-center gap-1 text-[10px] text-[#EED084] hover:underline"
-                                  >
-                                    Blank PDF ({form.fileName || 'PDF'})
-                                  </a>
-                                ) : (
-                                  <a
-                                    href={form.fileUrl}
-                                    target="_blank"
-                                    rel="noopener noreferrer"
-                                    className="inline-flex items-center gap-1 text-[10px] text-[#EED084] hover:underline"
-                                  >
-                                    Blank PDF ({form.fileName || 'PDF'})
-                                    <ExternalLink className="h-2.5 w-2.5" />
-                                  </a>
-                                )
-                              )}
-                              {form.signatureSignedUrl && (
-                                form.signatureSignedUrl.startsWith('data:') ? (
-                                  <a
-                                    href={form.signatureSignedUrl}
-                                    download={`signature-${form.bookingReference}.png`}
-                                    className="inline-flex items-center gap-1 text-[10px] text-[#34D399] hover:underline"
-                                  >
-                                    Download Signature PNG
-                                  </a>
-                                ) : (
-                                  <a
-                                    href={form.signatureSignedUrl}
-                                    target="_blank"
-                                    rel="noopener noreferrer"
-                                    className="inline-flex items-center gap-1 text-[10px] text-[#34D399] hover:underline"
-                                  >
-                                    Signature PNG (5m)
-                                    <ExternalLink className="h-2.5 w-2.5" />
-                                  </a>
-                                )
-                              )}
-                              {form.signedDocumentUrl && (
-                                form.signedDocumentUrl.startsWith('data:') ? (
-                                  <a
-                                    href={form.signedDocumentUrl}
-                                    download={`signed-copy-${form.bookingReference}`}
-                                    className="inline-flex items-center gap-1 text-[10px] text-[#34D399] hover:underline"
-                                  >
-                                    Download Signed Copy
-                                  </a>
-                                ) : (
-                                  <a
-                                    href={form.signedDocumentUrl}
-                                    target="_blank"
-                                    rel="noopener noreferrer"
-                                    className="inline-flex items-center gap-1 text-[10px] text-[#34D399] hover:underline"
-                                  >
-                                    Signed Copy (5m)
-                                    <ExternalLink className="h-2.5 w-2.5" />
-                                  </a>
-                                )
-                              )}
-                            </div>
-                            <label className="mt-1 inline-flex cursor-pointer items-center gap-1.5 rounded-sm border border-[#D4A857]/30 px-2 py-1 text-[10px] text-[#EED084] hover:border-[#EED084]">
-                              <Upload className="h-3 w-3" aria-hidden="true" />
-                              {form.status === 'acknowledged'
-                                ? 'Replace with in-person scan/photo'
-                                : 'Upload signed in-person scan/photo'}
-                              <input
-                                type="file"
-                                accept="application/pdf,image/jpeg,image/png"
-                                disabled={disclosureBusy}
-                                onChange={(e) => handleAdminSignedDisclosureUpload(e, form.id)}
-                                className="sr-only"
-                              />
-                            </label>
-                          </li>
-                        ))}
+                              </label>
+                            </li>
+                          );
+                        })}
                       </ul>
                     ) : (
                       <p className="text-[11px] text-[#C7B897]">
-                        No disclosure forms sent for this booking yet. You can dispatch one now even while awaiting quotation; deposit/POP upload remains gated until quote acceptance.
+                        No disclosure forms sent for this booking yet. You can dispatch the branded RainSmiles Ink Consent Form now or auto-send it with your quote.
                       </p>
                     )}
 
@@ -1510,29 +1659,17 @@ export function AdminPortalPage() {
                         placeholder="Instructions for client…"
                         className="w-full rounded-sm border border-[#D4A857]/30 bg-[#0B1F3D] px-2.5 py-1.5 text-xs text-[#F6EFE0]"
                       />
-                      {cms.studioSettings.consentFormUrl ? (
-                        <label className="flex items-center gap-2 text-[11px] text-[#C7B897]">
-                          <input
-                            type="checkbox"
-                            checked={disclosureAttachConsent}
-                            onChange={(e) => setDisclosureAttachConsent(e.target.checked)}
-                            className="accent-[#D4A857]"
-                          />
-                          Attach global blank template ({cms.studioSettings.consentFormName || 'Consent PDF'})
-                        </label>
-                      ) : (
-                        <p className="text-[10px] text-[#C7B897]">
-                          Tip: Upload your global blank Disclosure &amp; Consent Form PDF in{' '}
-                          <button
-                            type="button"
-                            onClick={() => setTab('cms')}
-                            className="text-[#EED084] underline underline-offset-2"
-                          >
-                            Site CMS &amp; Settings
-                          </button>
-                          .
-                        </p>
-                      )}
+                      <label className="flex items-center gap-2 text-[11px] text-[#C7B897]">
+                        <input
+                          type="checkbox"
+                          checked={disclosureAttachConsent}
+                          onChange={(e) => setDisclosureAttachConsent(e.target.checked)}
+                          className="accent-[#D4A857]"
+                        />
+                        {cms.studioSettings.consentFormUrl
+                          ? `Attach studio template (${cms.studioSettings.consentFormName || 'Custom Consent PDF'})`
+                          : 'Attach Branded RainSmiles Ink Disclosure & Consent PDF (logo & taglines preserved)'}
+                      </label>
                       <button
                         type="submit"
                         disabled={disclosureBusy}
@@ -1819,6 +1956,13 @@ export function AdminPortalPage() {
           </div>
         </div>
       )}
+      <MediaMiniEditorModal
+        file={pendingAdminMedia?.file || null}
+        title={pendingAdminMedia?.title}
+        contextHint={pendingAdminMedia?.contextHint}
+        onCancel={() => setPendingAdminMedia(null)}
+        onConfirm={handleAdminMiniEditorConfirm}
+      />
     </div>
   );
 }

@@ -23,6 +23,7 @@ export function AboutPreviewContent({
               <video
                 key={about.heroBackgroundUrl}
                 src={about.heroBackgroundUrl}
+                poster={about.heroPosterUrl || undefined}
                 autoPlay
                 loop
                 muted
