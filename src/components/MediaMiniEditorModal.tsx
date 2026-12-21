@@ -63,6 +63,41 @@ function clamp(v: number, min: number, max: number): number {
   return Math.max(min, Math.min(max, v));
 }
 
+function supportsCanvasFilter(ctx: CanvasRenderingContext2D): boolean {
+  try {
+    if (!('filter' in ctx)) return false;
+    const prev = ctx.filter;
+    ctx.filter = 'brightness(110%)';
+    const supported = ctx.filter === 'brightness(110%)';
+    ctx.filter = prev;
+    return supported;
+  } catch {
+    return false;
+  }
+}
+
+function applyBrightnessContrastPixels(
+  ctx: CanvasRenderingContext2D,
+  width: number,
+  height: number,
+  brightnessPct: number,
+  contrastPct: number
+) {
+  if (brightnessPct === 100 && contrastPct === 100) return;
+  const imgData = ctx.getImageData(0, 0, width, height);
+  const data = imgData.data;
+  const b = brightnessPct / 100;
+  const c = contrastPct / 100;
+  for (let i = 0; i < data.length; i += 4) {
+    for (let ch = 0; ch < 3; ch++) {
+      let v = data[i + ch] * b;
+      v = (v - 128) * c + 128;
+      data[i + ch] = v < 0 ? 0 : v > 255 ? 255 : v;
+    }
+  }
+  ctx.putImageData(imgData, 0, 0);
+}
+
 function computePresetCrop(preset: AspectPreset, canvasW: number, canvasH: number): CropRect {
   const ratio = ASPECT_VALUES[preset];
   if (!ratio) {
@@ -218,15 +253,19 @@ export function MediaMiniEditorModal({
     const baseFit = Math.min((CANVAS_W - 24) / srcW, (CANVAS_H - 24) / srcH);
     const drawScale = baseFit * zoom;
 
+    const hasFilter = supportsCanvasFilter(ctx);
     ctx.save();
     ctx.translate(CANVAS_W / 2 + panX, CANVAS_H / 2 + panY);
     ctx.rotate(rotRad);
     ctx.scale(flipH ? -drawScale : drawScale, flipV ? -drawScale : drawScale);
-    if ('filter' in ctx) {
+    if (hasFilter) {
       ctx.filter = `brightness(${brightness}%) contrast(${contrast}%)`;
     }
     ctx.drawImage(img, -img.naturalWidth / 2, -img.naturalHeight / 2);
     ctx.restore();
+    if (!hasFilter && (brightness !== 100 || contrast !== 100)) {
+      applyBrightnessContrastPixels(ctx, CANVAS_W, CANVAS_H, brightness, contrast);
+    }
 
     // Darken region outside crop frame
     const cx = Math.round(crop.x * CANVAS_W);
@@ -470,6 +509,7 @@ export function MediaMiniEditorModal({
       outCtx.fillStyle = file.type === 'image/png' ? 'rgba(0,0,0,0)' : '#ffffff';
       outCtx.fillRect(0, 0, outW, outH);
 
+      const hasExportFilter = supportsCanvasFilter(outCtx);
       outCtx.save();
       outCtx.scale(finalMultiplier, finalMultiplier);
       outCtx.translate(CANVAS_W / 2 + panX - cx, CANVAS_H / 2 + panY - cy);
@@ -478,11 +518,14 @@ export function MediaMiniEditorModal({
         flipH ? -previewScale : previewScale,
         flipV ? -previewScale : previewScale
       );
-      if ('filter' in outCtx) {
+      if (hasExportFilter) {
         outCtx.filter = `brightness(${brightness}%) contrast(${contrast}%)`;
       }
       outCtx.drawImage(img, -img.naturalWidth / 2, -img.naturalHeight / 2);
       outCtx.restore();
+      if (!hasExportFilter && (brightness !== 100 || contrast !== 100)) {
+        applyBrightnessContrastPixels(outCtx, outW, outH, brightness, contrast);
+      }
 
       const outMime = file.type === 'image/png' ? 'image/png' : 'image/jpeg';
       const ext = outMime === 'image/png' ? '.png' : '.jpg';
@@ -967,7 +1010,7 @@ export function MediaMiniEditorModal({
                     <input
                       type="range"
                       min={60}
-                      max={140}
+                      max={200}
                       step={2}
                       value={brightness}
                       onChange={(e) => setBrightness(Number(e.target.value))}
@@ -982,13 +1025,25 @@ export function MediaMiniEditorModal({
                     <input
                       type="range"
                       min={60}
-                      max={140}
+                      max={160}
                       step={2}
                       value={contrast}
                       onChange={(e) => setContrast(Number(e.target.value))}
                       className="mt-1 w-full accent-[#D4A857]"
                     />
                   </div>
+                  {contextHint === 'hero' && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setBrightness(130);
+                        setContrast(112);
+                      }}
+                      className="w-full rounded-sm border border-[#D4A857]/40 bg-[#0B1F3D] px-2.5 py-1.5 text-[11px] font-medium text-[#EED084] hover:border-[#EED084]"
+                    >
+                      Lift Dark Studio Photo (130% / 112%)
+                    </button>
+                  )}
                 </div>
               </div>
             )}

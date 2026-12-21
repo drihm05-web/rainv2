@@ -3,6 +3,7 @@ import { BUSINESS_CONFIG } from '../config/business.ts';
 import { useCms } from '../context/CmsContext.tsx';
 import { Link } from '../lib/router.tsx';
 import { AdSlot } from '../components/AdSlot.tsx';
+import { HealingViewer3DCard } from '../components/HealingViewer3DCard.tsx';
 
 const CARE_SECTIONS = [
   {
@@ -65,6 +66,10 @@ export function AftercarePage({ onOpenBooking }: { onOpenBooking: () => void }) 
           </section>
         ))}
 
+        <div className="-mx-4 sm:-mx-6 lg:-mx-8">
+          <HealingViewer3DCard compact />
+        </div>
+
         {/* Admin-Managed Healed Tattoos Gallery */}
         {cms.healedGallery.length > 0 && (
           <section className="pt-4">
@@ -113,8 +118,6 @@ export function AftercarePage({ onOpenBooking }: { onOpenBooking: () => void }) 
           </section>
         )}
 
-        <AdSlot placement="aftercare" slotName="aftercare-editorial" format="horizontal" />
-
         <section className="border border-[#D4A857]/25 bg-[#0B1F3D]/70 p-6 sm:p-8">
           <h2 className="font-display text-xl font-semibold text-[#EED084]">
             What to Avoid During Healing
@@ -128,6 +131,8 @@ export function AftercarePage({ onOpenBooking }: { onOpenBooking: () => void }) 
             ))}
           </ul>
         </section>
+
+        <AdSlot placement="aftercare" slotName="aftercare-editorial" format="horizontal" />
 
         <section className="text-sm leading-relaxed text-[#C7B897]">
           <h2 className="font-display text-lg font-semibold text-[#F6EFE0]">

@@ -64,21 +64,21 @@ textarea {
   color: transparent;
 }
 
-/* Layered dark hero scrim + warm rim contrast for high legibility over bright highlights */
+/* Layered dark hero scrim tuned to keep left text crisp while letting studio photography shine */
 .hero-scrim-layered {
   background:
     linear-gradient(
       90deg,
-      rgba(6, 20, 43, 0.94) 0%,
-      rgba(6, 20, 43, 0.86) 36%,
-      rgba(6, 20, 43, 0.45) 66%,
-      rgba(6, 20, 43, 0.72) 100%
+      rgba(6, 20, 43, 0.86) 0%,
+      rgba(6, 20, 43, 0.62) 34%,
+      rgba(6, 20, 43, 0.14) 64%,
+      rgba(6, 20, 43, 0.28) 100%
     ),
     linear-gradient(
       180deg,
-      rgba(6, 20, 43, 0.74) 0%,
-      rgba(6, 20, 43, 0.25) 45%,
-      rgba(6, 20, 43, 0.94) 100%
+      rgba(6, 20, 43, 0.36) 0%,
+      rgba(6, 20, 43, 0.04) 44%,
+      rgba(6, 20, 43, 0.72) 100%
     );
 }
 
@@ -95,6 +95,46 @@ textarea {
       rgba(143, 100, 38, 0.12) 0%,
       transparent 70%
     );
+}
+
+/* Seamless dark midnight-navy radial vignette for the overhead 3D healing hero */
+.healing-hero-vignette {
+  background: radial-gradient(
+    ellipse 76% 74% at 50% 50%,
+    rgba(6, 20, 43, 0) 38%,
+    rgba(6, 20, 43, 0.68) 78%,
+    rgba(6, 20, 43, 1) 100%
+  );
+}
+
+.healing-scrubber {
+  -webkit-appearance: none;
+  appearance: none;
+  height: 2px;
+  border-radius: 9999px;
+  outline: none;
+}
+
+.healing-scrubber::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 14px;
+  height: 14px;
+  border-radius: 9999px;
+  background: #eed084;
+  border: 2px solid #06142b;
+  box-shadow: 0 0 0 1px rgba(212, 168, 87, 0.7);
+  cursor: pointer;
+}
+
+.healing-scrubber::-moz-range-thumb {
+  width: 14px;
+  height: 14px;
+  border-radius: 9999px;
+  background: #eed084;
+  border: 2px solid #06142b;
+  box-shadow: 0 0 0 1px rgba(212, 168, 87, 0.7);
+  cursor: pointer;
 }
 
 /* Headline reveal animation — compositor-only */

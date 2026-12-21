@@ -47,7 +47,7 @@ export function HomePage({ profile, profileLoading, onOpenBooking }: HomePagePro
                 muted
                 playsInline
                 preload="metadata"
-                className="h-full w-full object-cover object-[70%_25%] opacity-85 sm:object-[68%_28%] lg:object-[78%_30%]"
+                className="h-full w-full object-cover object-[70%_25%] opacity-100 sm:object-[68%_28%] lg:object-[78%_30%]"
               >
                 <source src={cms.home.heroBackgroundUrl} />
               </video>
@@ -64,7 +64,7 @@ export function HomePage({ profile, profileLoading, onOpenBooking }: HomePagePro
                   loading="eager"
                   decoding="async"
                   referrerPolicy="no-referrer"
-                  className="h-full w-full object-cover object-[70%_22%] opacity-85 sm:object-[68%_24%] lg:object-[78%_28%]"
+                  className="h-full w-full object-cover object-[70%_22%] opacity-100 sm:object-[68%_24%] lg:object-[78%_28%]"
                 />
               </picture>
             )

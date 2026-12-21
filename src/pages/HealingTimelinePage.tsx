@@ -1,6 +1,7 @@
 import { ArrowRight } from 'lucide-react';
 import { Link } from '../lib/router.tsx';
 import { AdSlot } from '../components/AdSlot.tsx';
+import { HealingViewer3DCard } from '../components/HealingViewer3DCard.tsx';
 
 const PHASES = [
   {
@@ -39,20 +40,15 @@ const PHASES = [
 
 export function HealingTimelinePage() {
   return (
-    <article className="mx-auto max-w-4xl px-4 py-14 sm:px-6 lg:px-8 lg:py-20">
-      <header className="border-b border-[#D4A857]/25 pb-8">
-        <p className="text-xs font-medium tracking-[0.18em] text-[#D4A857]">
-          RECOVERY STAGES
-        </p>
-        <h1 className="mt-2 font-display text-3xl font-bold text-[#F6EFE0] sm:text-4xl">
-          Tattoo Healing Timeline
-        </h1>
-        <p className="mt-4 max-w-2xl text-sm leading-relaxed text-[#C7B897] sm:text-base">
-          Every skin type heals at its own pace. Use this stage-by-stage timeline to know what to expect from day one through full dermal settling.
-        </p>
-      </header>
+    <div>
+      <HealingViewer3DCard hero />
 
-      <div className="mt-12 space-y-8">
+      <article className="mx-auto max-w-4xl px-4 pb-16 pt-10 sm:px-6 lg:px-8 lg:pb-20 lg:pt-12">
+        <p className="max-w-2xl text-sm leading-relaxed text-[#C7B897] sm:text-base">
+          Every skin type heals at its own pace. Use this stage-by-stage guide to know what to expect from day one through full dermal settling.
+        </p>
+
+        <div className="mt-10 space-y-8">
         {PHASES.map((item) => (
           <section
             key={item.phase}
@@ -88,6 +84,15 @@ export function HealingTimelinePage() {
           </section>
         ))}
 
+        <section className="border border-[#D4A857]/20 bg-[#06142B]/70 p-6 sm:p-8">
+          <h2 className="font-display text-lg font-semibold text-[#EED084]">
+            When to Seek Medical Advice
+          </h2>
+          <p className="mt-2 text-sm leading-relaxed text-[#C7B897]">
+            Mild redness, slight swelling, and gentle warmth are normal during the first 48 hours after tattooing. If you notice spreading heat, worsening swelling, fever, foul odor, or unusual discharge, consult a qualified healthcare professional promptly. This timeline provides general studio education only and is not medical advice.
+          </p>
+        </section>
+
         <AdSlot placement="healing" slotName="healing-timeline-editorial" format="horizontal" />
 
         <div className="flex flex-wrap items-center justify-between gap-4 border-t border-[#D4A857]/20 pt-8">
@@ -104,8 +109,9 @@ export function HealingTimelinePage() {
           >
             Healing FAQs
           </Link>
+          </div>
         </div>
-      </div>
-    </article>
+      </article>
+    </div>
   );
 }

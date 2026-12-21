@@ -195,6 +195,8 @@ export function getRouteMeta(pathname: string, cms?: CmsContent | null): RouteMe
             <p>Thin dry flakes shed naturally. Keep the area lightly hydrated and resist picking or rubbing.</p>
             <h2>Days 15–30+: Settling &amp; Clarity</h2>
             <p>Surface skin closes and matte sheen settles into clear, true ink tone beneath the epidermis.</p>
+            <h2>When to Seek Medical Advice</h2>
+            <p>General studio care guide only — not medical advice. Consult a qualified healthcare professional promptly for spreading redness, worsening swelling, fever, foul odor, or unusual discharge.</p>
           </article>
         `,
       };
