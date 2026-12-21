@@ -47,36 +47,52 @@ export function CmsProvider({ children }: { children: ReactNode }) {
   const [cms, setCms] = useState<CmsContent>(() => readInjectedCms() || DEFAULT_CMS_CONTENT);
   const [loading, setLoading] = useState<boolean>(() => readInjectedCms() === null);
 
-  const refreshCms = useCallback(async () => {
+  const fetchLatestCms = useCallback(async (): Promise<boolean> => {
     try {
       const res = await fetch('/api/cms', {
         cache: 'no-store',
         headers: { Accept: 'application/json' },
       });
-      if (!res.ok) return;
+      if (!res.ok) return false;
       const data = (await res.json()) as CmsContent;
       if (data && typeof data === 'object' && data.home && Array.isArray(data.portfolioItems)) {
         setCms(data);
+        return true;
       }
+      return false;
     } catch {
       // Keep current CMS content cleanly
+      return false;
     } finally {
       setLoading(false);
     }
   }, []);
 
+  const refreshCms = useCallback(async (): Promise<void> => {
+    await fetchLatestCms();
+  }, [fetchLatestCms]);
+
   const [hasInitialSsrCms] = useState<boolean>(() => readInjectedCms() !== null);
 
   useEffect(() => {
     if (!hasInitialSsrCms) {
-      refreshCms();
-      return;
+      let retryTimer: number | null = null;
+      fetchLatestCms().then((ok) => {
+        if (!ok) {
+          retryTimer = window.setTimeout(() => {
+            void fetchLatestCms();
+          }, 1500);
+        }
+      });
+      return () => {
+        if (retryTimer !== null) window.clearTimeout(retryTimer);
+      };
     }
     const timer = window.setTimeout(() => {
-      refreshCms();
+      void fetchLatestCms();
     }, 4000);
     return () => window.clearTimeout(timer);
-  }, [hasInitialSsrCms, refreshCms]);
+  }, [hasInitialSsrCms, fetchLatestCms]);
 
   return (
     <CmsContext.Provider value={{ cms, loading, setCmsLocal: setCms, refreshCms }}>

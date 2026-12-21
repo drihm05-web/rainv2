@@ -35,8 +35,9 @@ const CLIENT_ACCOUNTS_KV_KEY = '__client_accounts_v1';
 const DISCLOSURES_KV_KEY = '__disclosures_v1';
 const HEALED_KV_KEY = '__healed_submissions_v1';
 
-const EDGE_CMS_CACHE_URL = 'https://rainsmilesink.co.za/__edge_cache/cms_v1';
-const EDGE_PROFILE_CACHE_URL = 'https://rainsmilesink.co.za/__edge_cache/profile_v1';
+const EDGE_CMS_CACHE_URL = 'https://rainsmilesink.co.za/__edge_cache/cms_v2';
+const EDGE_PROFILE_CACHE_URL = 'https://rainsmilesink.co.za/__edge_cache/profile_v2';
+const EDGE_SSR_HTML_CACHE_PREFIX = 'https://rainsmilesink.co.za/__edge_ssr_html_v2';
 const PUBLIC_SSR_CACHE_ROUTES = new Set([
   '/',
   '/about',
@@ -95,7 +96,7 @@ async function purgeEdgePublicHtmlCaches(ctx?: CfExecutionContext): Promise<void
   const ops = [
     cache.delete(EDGE_CMS_CACHE_URL).catch(() => {}),
     ...Array.from(PUBLIC_SSR_CACHE_ROUTES).map((route) =>
-      cache.delete(`https://rainsmilesink.co.za/__edge_ssr_html${route}`).catch(() => {})
+      cache.delete(`${EDGE_SSR_HTML_CACHE_PREFIX}${route}`).catch(() => {})
     ),
   ];
   const all = Promise.all(ops);
@@ -1106,16 +1107,19 @@ function generateEftReference(): string {
   return `Tattoo-${num}`;
 }
 
-async function fetchEdgeCms(env: CloudflareEnv, ctx?: CfExecutionContext): Promise<CmsContent> {
+async function fetchEdgeCmsWithMeta(
+  env: CloudflareEnv,
+  ctx?: CfExecutionContext
+): Promise<{ cms: CmsContent; isLive: boolean }> {
   const now = Date.now();
   if (memCmsCache && memCmsCache.expiresAt > now) {
-    return memCmsCache.data;
+    return { cms: memCmsCache.data, isLive: true };
   }
 
   const edgeCached = await readEdgeCacheJson<CmsContent>(EDGE_CMS_CACHE_URL);
   if (edgeCached && edgeCached.home && Array.isArray(edgeCached.portfolioItems)) {
     memCmsCache = { data: edgeCached, expiresAt: now + 60_000 };
-    return edgeCached;
+    return { cms: edgeCached, isLive: true };
   }
 
   let base: CmsContent | null = null;
@@ -1131,83 +1135,119 @@ async function fetchEdgeCms(env: CloudflareEnv, ctx?: CfExecutionContext): Promi
       }
     }
   }
+
+  let dbFetchFailed = false;
+
   if (hasSupabaseService(env)) {
-    const [cmsRes, fallbackRes] = await Promise.all([
+    const [cmsRes, emailRes] = await Promise.all([
       !base
         ? fetchWithTimeout(
             sbUrl(env, '/rest/v1/studio_cms?select=content,updated_at&id=eq.main&limit=1'),
             { headers: supabaseHeaders(env) },
-            1500
+            9000
           ).catch(() => null)
         : Promise.resolve(null),
       fetchWithTimeout(
         sbUrl(
           env,
-          '/rest/v1/audit_logs?select=action,details,created_at&actor=eq.__sys_cms__&action=in.(sys_cms_snapshot,sys_notification_email)&order=created_at.desc&limit=10'
+          '/rest/v1/audit_logs?select=action,details,created_at&actor=eq.__sys_cms__&action=eq.sys_notification_email&order=created_at.desc&limit=1'
         ),
         { headers: supabaseHeaders(env) },
-        1500
+        2500
       ).catch(() => null),
     ]);
 
-    if (cmsRes && cmsRes.ok) {
-      try {
-        const rows = (await cmsRes.json()) as Array<{ content?: CmsContent; updated_at?: string }>;
-        if (rows[0]?.content) {
-          base = sanitizeCmsContent(rows[0].content);
-          baseTs = Date.parse(rows[0].updated_at || base.updatedAt || '') || 0;
+    if (!base) {
+      if (cmsRes && cmsRes.ok) {
+        try {
+          const rows = (await cmsRes.json()) as Array<{ content?: CmsContent; updated_at?: string }>;
+          if (rows[0]?.content) {
+            base = sanitizeCmsContent(rows[0].content);
+            baseTs = Date.parse(rows[0].updated_at || base.updatedAt || '') || 0;
+          }
+        } catch {
+          dbFetchFailed = true;
         }
-      } catch {
-        // fall through cleanly
+      } else {
+        dbFetchFailed = true;
       }
     }
 
-    if (fallbackRes && fallbackRes.ok) {
+    // Only fetch a single audit_logs CMS snapshot if studio_cms was empty or failed
+    if (!base) {
+      const snapRes = await fetchWithTimeout(
+        sbUrl(
+          env,
+          '/rest/v1/audit_logs?select=action,details,created_at&actor=eq.__sys_cms__&action=eq.sys_cms_snapshot&order=created_at.desc&limit=1'
+        ),
+        { headers: supabaseHeaders(env) },
+        9000
+      ).catch(() => null);
+
+      if (snapRes && snapRes.ok) {
+        try {
+          const snapRows = (await snapRes.json()) as Array<{
+            details?: string;
+            created_at?: string;
+          }>;
+          const snapRow = snapRows[0];
+          if (snapRow?.details) {
+            base = sanitizeCmsContent(JSON.parse(snapRow.details));
+            baseTs = Date.parse(snapRow.created_at || '') || 0;
+            dbFetchFailed = false;
+          }
+        } catch {
+          // ignore malformed fallback snapshot
+        }
+      } else {
+        dbFetchFailed = true;
+      }
+    }
+
+    // Never merge email onto DEFAULT_CMS_CONTENT if the CMS query failed/timed out!
+    if (base && emailRes && emailRes.ok) {
       try {
-        const rows = (await fallbackRes.json()) as Array<{
+        const rows = (await emailRes.json()) as Array<{
           action?: string;
           details?: string;
           created_at?: string;
         }>;
-        const snapRow = rows.find((r) => r.action === 'sys_cms_snapshot' && r.details);
-        if (snapRow?.details) {
-          const snapTs = Date.parse(snapRow.created_at || '') || 0;
-          if (!base || snapTs > baseTs) {
-            try {
-              base = sanitizeCmsContent(JSON.parse(snapRow.details));
-              baseTs = snapTs;
-            } catch {
-              // ignore
-            }
-          }
-        }
-        const emailRow = rows.find(
-          (r) => r.action === 'sys_notification_email' && r.details !== undefined
-        );
-        if (emailRow) {
+        const emailRow = rows[0];
+        if (emailRow && emailRow.details !== undefined) {
           const emailTs = Date.parse(emailRow.created_at || '') || 0;
-          if (!base || emailTs >= baseTs) {
+          if (emailTs >= baseTs) {
             const finalWithEmail = sanitizeCmsContent({
-              ...(base || DEFAULT_CMS_CONTENT),
+              ...base,
               studioSettings: {
-                ...(base || DEFAULT_CMS_CONTENT).studioSettings,
+                ...base.studioSettings,
                 adminNotificationEmail: String(emailRow.details || '').trim().toLowerCase(),
               },
             });
             memCmsCache = { data: finalWithEmail, expiresAt: now + 60_000 };
             writeEdgeCacheJson(EDGE_CMS_CACHE_URL, finalWithEmail, 600, ctx);
-            return finalWithEmail;
+            return { cms: finalWithEmail, isLive: true };
           }
         }
       } catch {
-        // ignore
+        // ignore email override errors cleanly
       }
     }
   }
+
+  // If Supabase is configured and we failed to obtain live CMS content, NEVER cache fallback defaults!
+  if (!base && dbFetchFailed && hasSupabaseService(env)) {
+    return { cms: DEFAULT_CMS_CONTENT, isLive: false };
+  }
+
   const resolved = base || DEFAULT_CMS_CONTENT;
   memCmsCache = { data: resolved, expiresAt: now + 60_000 };
   writeEdgeCacheJson(EDGE_CMS_CACHE_URL, resolved, 600, ctx);
-  return resolved;
+  return { cms: resolved, isLive: true };
+}
+
+async function fetchEdgeCms(env: CloudflareEnv, ctx?: CfExecutionContext): Promise<CmsContent> {
+  const { cms } = await fetchEdgeCmsWithMeta(env, ctx);
+  return cms;
 }
 
 async function persistEdgeCms(
@@ -1294,21 +1334,21 @@ function buildStaticProfile(): GoogleBusinessProfileData {
   };
 }
 
-async function fetchEdgeGoogleProfile(
+async function fetchEdgeGoogleProfileWithMeta(
   env: CloudflareEnv,
   forceRefresh = false,
   ctx?: CfExecutionContext
-): Promise<GoogleBusinessProfileData> {
+): Promise<{ data: GoogleBusinessProfileData; cacheable: boolean }> {
   const now = Date.now();
   if (!forceRefresh && memProfileCache && memProfileCache.expiresAt > now) {
-    return memProfileCache.data;
+    return { data: memProfileCache.data, cacheable: true };
   }
 
   if (!forceRefresh) {
     const edgeHit = await readEdgeCacheJson<GoogleBusinessProfileData>(EDGE_PROFILE_CACHE_URL);
     if (edgeHit && edgeHit.displayName) {
       memProfileCache = { data: edgeHit, expiresAt: now + 15 * 60_000 };
-      return edgeHit;
+      return { data: edgeHit, cacheable: true };
     }
   }
 
@@ -1319,7 +1359,7 @@ async function fetchEdgeGoogleProfile(
         const parsed = JSON.parse(cached) as GoogleBusinessProfileData;
         memProfileCache = { data: parsed, expiresAt: now + 15 * 60_000 };
         writeEdgeCacheJson(EDGE_PROFILE_CACHE_URL, parsed, 21600, ctx);
-        return parsed;
+        return { data: parsed, cacheable: true };
       } catch {
         // ignore bad cache entry
       }
@@ -1328,6 +1368,8 @@ async function fetchEdgeGoogleProfile(
 
   const apiKey = env.GOOGLE_PLACES_API_KEY?.trim();
   const placeId = env.GOOGLE_PLACE_ID?.trim();
+  let placesFailed = false;
+  let snapshotFailed = false;
 
   if (apiKey && placeId) {
     try {
@@ -1352,7 +1394,7 @@ async function fetchEdgeGoogleProfile(
             'X-Goog-FieldMask': fieldMask,
           },
         },
-        1500
+        4500
       );
 
       if (res.ok) {
@@ -1401,10 +1443,11 @@ async function fetchEdgeGoogleProfile(
         }
         memProfileCache = { data: live, expiresAt: Date.now() + 15 * 60_000 };
         writeEdgeCacheJson(EDGE_PROFILE_CACHE_URL, live, 21600, ctx);
-        return live;
+        return { data: live, cacheable: true };
       }
+      placesFailed = true;
     } catch {
-      // fall through to Supabase snapshot or static fallback
+      placesFailed = true;
     }
   }
 
@@ -1417,7 +1460,7 @@ async function fetchEdgeGoogleProfile(
           '/rest/v1/gbp_sync_snapshots?select=display_name,formatted_address,national_phone_number,website_uri,google_maps_uri,rating,user_rating_count,opening_hours,reviews,synced_at&order=synced_at.desc&limit=1'
         ),
         { headers: supabaseHeaders(env) },
-        1500
+        4500
       );
       if (res.ok) {
         const rows = (await res.json()) as Array<Record<string, unknown>>;
@@ -1448,18 +1491,23 @@ async function fetchEdgeGoogleProfile(
           };
           memProfileCache = { data: merged, expiresAt: Date.now() + 15 * 60_000 };
           writeEdgeCacheJson(EDGE_PROFILE_CACHE_URL, merged, 21600, ctx);
-          return merged;
+          return { data: merged, cacheable: true };
         }
+      } else {
+        snapshotFailed = true;
       }
     } catch {
-      // fall through to static
+      snapshotFailed = true;
     }
   }
 
   const staticProfile = buildStaticProfile();
-  memProfileCache = { data: staticProfile, expiresAt: Date.now() + 15 * 60_000 };
-  writeEdgeCacheJson(EDGE_PROFILE_CACHE_URL, staticProfile, 1800, ctx);
-  return staticProfile;
+  const isTransientFailure = placesFailed || snapshotFailed;
+  if (!isTransientFailure) {
+    memProfileCache = { data: staticProfile, expiresAt: Date.now() + 5 * 60_000 };
+    writeEdgeCacheJson(EDGE_PROFILE_CACHE_URL, staticProfile, 300, ctx);
+  }
+  return { data: staticProfile, cacheable: !isTransientFailure };
 }
 
 function mapSupabaseBooking(row: Record<string, unknown>): AdminBookingView {
@@ -1743,7 +1791,7 @@ async function handleEdgeRequestInner(
   }
 
   if (pathname === '/llms-full.txt' && isReadMethod) {
-    const cms = request.method === 'HEAD' ? null : await fetchEdgeCms(env);
+    const cms = request.method === 'HEAD' ? null : await fetchEdgeCms(env, _ctx);
     return new Response(request.method === 'HEAD' ? null : buildLlmsFullTxt(baseUrl, cms), {
       status: 200,
       headers: {
@@ -1791,7 +1839,7 @@ async function handleEdgeRequestInner(
 
   // 2. API ROUTES
   if (pathname.startsWith('/api/')) {
-    return handleApi(request, url, pathname, env);
+    return handleApi(request, url, pathname, env, _ctx);
   }
 
   // 3. Static JS/CSS/Image Assets straight from Cloudflare Assets with efficient cache lifetimes
@@ -1836,7 +1884,7 @@ async function handleEdgeRequestInner(
       PUBLIC_SSR_CACHE_ROUTES.has(pathname) &&
       baseUrl === BUSINESS_CONFIG.canonicalUrl;
     const edgeCache = canEdgeCacheHtml ? getEdgeCacheStorage() : null;
-    const edgeHtmlKey = `https://rainsmilesink.co.za/__edge_ssr_html${pathname}`;
+    const edgeHtmlKey = `${EDGE_SSR_HTML_CACHE_PREFIX}${pathname}`;
 
     if (edgeCache && canEdgeCacheHtml) {
       const cachedRes = await edgeCache.match(edgeHtmlKey).catch(() => null);
@@ -1853,22 +1901,27 @@ async function handleEdgeRequestInner(
     const assetRes = await env.ASSETS.fetch(new Request(new URL('/index.html', request.url)));
     if (assetRes.ok) {
       const template = await assetRes.text();
-      const [profile, cms] = await Promise.all([
-        fetchEdgeGoogleProfile(env, false, _ctx),
-        fetchEdgeCms(env, _ctx),
+      const [profileMeta, cmsMeta] = await Promise.all([
+        fetchEdgeGoogleProfileWithMeta(env, false, _ctx),
+        fetchEdgeCmsWithMeta(env, _ctx),
       ]);
-      const html = injectSsrHtml(template, pathname, baseUrl, profile, cms);
+      const html = injectSsrHtml(template, pathname, baseUrl, profileMeta.data, cmsMeta.cms, {
+        embedCmsSnapshot: cmsMeta.isLive,
+      });
       const status = getRouteStatusCode(pathname);
+      const isSafeToCacheHtml =
+        canEdgeCacheHtml && status === 200 && cmsMeta.isLive && profileMeta.cacheable;
       const htmlHeaders = {
         'Content-Type': 'text/html; charset=utf-8',
         Vary: 'Accept',
-        'Cache-Control': pathname.startsWith('/admin')
-          ? 'no-store'
-          : canEdgeCacheHtml
-          ? 'public, max-age=0, s-maxage=300, stale-while-revalidate=3600'
-          : 'public, max-age=0, must-revalidate',
+        'Cache-Control':
+          pathname.startsWith('/admin') || !cmsMeta.isLive || !profileMeta.cacheable
+            ? 'no-store'
+            : isSafeToCacheHtml
+            ? 'public, max-age=0, s-maxage=300, stale-while-revalidate=3600'
+            : 'public, max-age=0, must-revalidate',
       };
-      if (edgeCache && canEdgeCacheHtml && status === 200) {
+      if (edgeCache && isSafeToCacheHtml) {
         const cacheCopy = new Response(html, {
           status: 200,
           headers: {
@@ -1893,10 +1946,11 @@ async function handleApi(
   request: Request,
   url: URL,
   pathname: string,
-  env: CloudflareEnv
+  env: CloudflareEnv,
+  ctx?: CfExecutionContext
 ): Promise<Response> {
   try {
-    return await handleApiInner(request, url, pathname, env);
+    return await handleApiInner(request, url, pathname, env, ctx);
   } catch (err) {
     console.error('[worker/api] Unhandled error:', err);
     return jsonResponse(
@@ -1910,12 +1964,20 @@ async function handleApiInner(
   request: Request,
   url: URL,
   pathname: string,
-  env: CloudflareEnv
+  env: CloudflareEnv,
+  ctx?: CfExecutionContext
 ): Promise<Response> {
   // --- Public: Live CMS Content (no-store so admin edits & deletions take effect immediately) ---
   if (pathname === '/api/cms' && request.method === 'GET') {
-    const cms = await fetchEdgeCms(env);
-    return jsonResponse(cms, 200, {
+    const cmsMeta = await fetchEdgeCmsWithMeta(env, ctx);
+    if (!cmsMeta.isLive) {
+      return jsonResponse(
+        { error: 'Live studio content temporarily unavailable. Retrying shortly.' },
+        503,
+        { 'Cache-Control': 'no-store' }
+      );
+    }
+    return jsonResponse(cmsMeta.cms, 200, {
       'Cache-Control': 'no-store',
     });
   }
@@ -1923,9 +1985,11 @@ async function handleApiInner(
   // --- Public: Google Profile Proxy ---
   if (pathname === '/api/google-profile' && request.method === 'GET') {
     const force = url.searchParams.get('refresh') === '1';
-    const data = await fetchEdgeGoogleProfile(env, force);
-    return jsonResponse(data, 200, {
-      'Cache-Control': 'public, max-age=600, s-maxage=43200',
+    const profileMeta = await fetchEdgeGoogleProfileWithMeta(env, force, ctx);
+    return jsonResponse(profileMeta.data, 200, {
+      'Cache-Control': profileMeta.cacheable
+        ? 'public, max-age=600, s-maxage=43200'
+        : 'no-store',
     });
   }
 
@@ -3190,7 +3254,7 @@ async function handleApiInner(
         },
         updatedAt: new Date().toISOString(),
       });
-      const persisted = await persistEdgeCms(env, updated, email);
+      const persisted = await persistEdgeCms(env, updated, email, ctx);
       if (!persisted && hasSupabaseService(env)) {
         return jsonResponse(
           { error: 'Could not save notification email to Supabase. Check SUPABASE_SECRET_KEY permissions.' },
@@ -3211,7 +3275,7 @@ async function handleApiInner(
       if (overrideEmail && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(overrideEmail)) {
         return jsonResponse({ error: 'Please enter a valid test email address.' }, 400);
       }
-      const edgeCms = await fetchEdgeCms(env);
+      const edgeCms = await fetchEdgeCms(env, ctx);
       const targetEmail = (
         overrideEmail ||
         edgeCms.studioSettings.adminNotificationEmail ||
@@ -3226,7 +3290,7 @@ async function handleApiInner(
           },
           updatedAt: new Date().toISOString(),
         });
-        await persistEdgeCms(env, updated, overrideEmail);
+        await persistEdgeCms(env, updated, overrideEmail, ctx);
       }
       const hasRelay = Boolean(
         env.RESEND_API_KEY?.trim() || env.NOTIFICATION_WEBHOOK_URL?.trim()
@@ -3278,7 +3342,7 @@ async function handleApiInner(
           ...(body && typeof body === 'object' ? body : {}),
           updatedAt: new Date().toISOString(),
         });
-        const persisted = await persistEdgeCms(env, sanitized);
+        const persisted = await persistEdgeCms(env, sanitized, undefined, ctx);
         if (!persisted && hasSupabaseService(env)) {
           return jsonResponse(
             { error: 'Could not persist CMS changes to Supabase. Check SUPABASE_SECRET_KEY permissions.' },
@@ -4127,9 +4191,9 @@ async function handleApiInner(
       all[idx] = updated;
       await persistEdgeHealed(env, all);
 
-      // Append to edge CMS healedGallery and persist
-      const cms = await fetchEdgeCms(env);
-      const nextCms: CmsContent = {
+      // Append to edge CMS healedGallery and persist to Supabase + caches
+      const cms = await fetchEdgeCms(env, ctx);
+      const nextCms: CmsContent = sanitizeCmsContent({
         ...cms,
         healedGallery: [
           {
@@ -4142,10 +4206,9 @@ async function handleApiInner(
           },
           ...cms.healedGallery,
         ],
-      };
-      if (env.PROFILE_CACHE) {
-        await env.PROFILE_CACHE.put(CMS_CACHE_KEY, JSON.stringify(nextCms));
-      }
+        updatedAt: now,
+      });
+      await persistEdgeCms(env, nextCms, undefined, ctx);
       if (hasSupabaseService(env)) {
         await fetch(sbUrl(env, '/rest/v1/audit_logs'), {
           method: 'POST',

@@ -648,7 +648,8 @@ export function injectSsrHtml(
   pathname: string,
   baseUrl: string,
   profile: GoogleBusinessProfileData | null,
-  cms?: CmsContent | null
+  cms?: CmsContent | null,
+  options?: { embedCmsSnapshot?: boolean }
 ): string {
   const origin = baseUrl.replace(/\/+$/, '');
   const meta = getRouteMeta(pathname, cms);
@@ -673,8 +674,9 @@ export function injectSsrHtml(
     ? meta.bodyHtml
     : `<div class="rsi-ssr-section">${meta.bodyHtml}</div>`;
   const bodyContent = `<div class="rsi-ssr">${buildNavHtml()}<main class="rsi-ssr-main">${mainInner}</main>${buildFooterHtml()}</div>`;
+  const shouldEmbedCms = options?.embedCmsSnapshot !== false;
   const cmsScriptTag =
-    cms && typeof cms === 'object'
+    shouldEmbedCms && cms && typeof cms === 'object'
       ? `<script id="__rsi_cms_data__" type="application/json">${serializeJsonForScript(cms)}</script>`
       : '';
 
