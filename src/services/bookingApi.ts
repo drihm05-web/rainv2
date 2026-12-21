@@ -492,7 +492,7 @@ export async function saveAdminNotificationEmail(
   return readJson(res);
 }
 
-export async function sendAdminTestEmail(): Promise<{
+export async function sendAdminTestEmail(email?: string): Promise<{
   ok: boolean;
   channel: string;
   recipient: string;
@@ -502,7 +502,7 @@ export async function sendAdminTestEmail(): Promise<{
     method: 'POST',
     headers: MUTATION_HEADERS,
     credentials: 'same-origin',
-    body: JSON.stringify({}),
+    body: JSON.stringify(email ? { email } : {}),
   });
   return readJson(res);
 }

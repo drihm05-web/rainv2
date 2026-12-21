@@ -397,6 +397,24 @@ function sbUrl(env: CloudflareEnv, pathAndQuery: string): string {
   return `${getSupabaseUrl(env)}${pathAndQuery}`;
 }
 
+async function parseSupabaseError(res: Response, fallback: string): Promise<string> {
+  const raw = await res.text().catch(() => '');
+  if (!raw) return `${fallback} (HTTP ${res.status})`;
+  try {
+    const parsed = JSON.parse(raw) as {
+      message?: string;
+      error?: string;
+      error_description?: string;
+      hint?: string;
+      details?: string;
+    };
+    const msg = parsed.message || parsed.error_description || parsed.error || raw;
+    return `${msg}${parsed.hint ? ` (${parsed.hint})` : ''}`.slice(0, 260);
+  } catch {
+    return raw.slice(0, 260);
+  }
+}
+
 interface StoredEdgeClient extends ClientAccountProfile {
   passwordHash: string;
 }
@@ -425,7 +443,36 @@ async function readEdgeClients(env: CloudflareEnv): Promise<StoredEdgeClient[]> 
         }));
       }
     } catch {
-      // fall through to KV fallback
+      // fall through to audit_logs / KV fallback
+    }
+    try {
+      const sysRes = await fetch(
+        sbUrl(
+          env,
+          '/rest/v1/audit_logs?select=details&actor=eq.__sys_client__&action=eq.sys_client_account&order=created_at.desc&limit=500'
+        ),
+        { headers: supabaseHeaders(env) }
+      );
+      if (sysRes.ok) {
+        const rows = (await sysRes.json()) as Array<{ details?: string }>;
+        const out: StoredEdgeClient[] = [];
+        const seen = new Set<string>();
+        for (const row of rows) {
+          if (!row.details) continue;
+          try {
+            const parsed = JSON.parse(row.details) as StoredEdgeClient;
+            if (parsed.email && !seen.has(parsed.email)) {
+              seen.add(parsed.email);
+              out.push(parsed);
+            }
+          } catch {
+            // ignore invalid row
+          }
+        }
+        if (out.length > 0) return out;
+      }
+    } catch {
+      // fall through to KV
     }
   }
   if (env.PROFILE_CACHE) {
@@ -442,6 +489,7 @@ async function readEdgeClients(env: CloudflareEnv): Promise<StoredEdgeClient[]> 
 }
 
 async function saveEdgeClient(env: CloudflareEnv, client: StoredEdgeClient): Promise<void> {
+  let savedInDb = false;
   if (hasSupabaseService(env)) {
     const res = await fetch(sbUrl(env, '/rest/v1/client_accounts'), {
       method: 'POST',
@@ -457,12 +505,33 @@ async function saveEdgeClient(env: CloudflareEnv, client: StoredEdgeClient): Pro
         created_at: client.createdAt,
       }),
     }).catch(() => null);
-    if (res && res.ok) return;
+    if (res && res.ok) {
+      savedInDb = true;
+    } else {
+      const sysRes = await fetch(sbUrl(env, '/rest/v1/audit_logs'), {
+        method: 'POST',
+        headers: supabaseHeaders(env, { Prefer: 'return=minimal' }),
+        body: JSON.stringify({
+          booking_id: null,
+          booking_reference: null,
+          actor: '__sys_client__',
+          action: 'sys_client_account',
+          details: JSON.stringify(client),
+        }),
+      }).catch(() => null);
+      if (sysRes && sysRes.ok) savedInDb = true;
+    }
   }
   if (env.PROFILE_CACHE) {
     const existing = await readEdgeClients(env);
-    existing.unshift(client);
+    if (!existing.some((c) => c.email === client.email)) {
+      existing.unshift(client);
+    }
     await env.PROFILE_CACHE.put(CLIENT_ACCOUNTS_KV_KEY, JSON.stringify(existing));
+    savedInDb = true;
+  }
+  if (!savedInDb && hasSupabaseService(env)) {
+    throw new Error('Could not persist client account in Supabase.');
   }
 }
 
@@ -505,7 +574,24 @@ async function readEdgeDisclosures(env: CloudflareEnv): Promise<DisclosureFormRe
         }));
       }
     } catch {
-      // fall through to KV
+      // fall through
+    }
+    try {
+      const sysRes = await fetch(
+        sbUrl(
+          env,
+          '/rest/v1/audit_logs?select=details&actor=eq.__sys_disclosure__&action=eq.sys_disclosures_v1&order=created_at.desc&limit=1'
+        ),
+        { headers: supabaseHeaders(env) }
+      );
+      if (sysRes.ok) {
+        const rows = (await sysRes.json()) as Array<{ details?: string }>;
+        if (rows[0]?.details) {
+          return JSON.parse(rows[0].details) as DisclosureFormRecord[];
+        }
+      }
+    } catch {
+      // fall through
     }
   }
   if (env.PROFILE_CACHE) {
@@ -528,6 +614,106 @@ async function persistEdgeDisclosures(
   if (env.PROFILE_CACHE) {
     await env.PROFILE_CACHE.put(DISCLOSURES_KV_KEY, JSON.stringify(list));
   }
+  if (hasSupabaseService(env)) {
+    await fetch(sbUrl(env, '/rest/v1/audit_logs'), {
+      method: 'POST',
+      headers: supabaseHeaders(env, { Prefer: 'return=minimal' }),
+      body: JSON.stringify({
+        booking_id: null,
+        booking_reference: null,
+        actor: '__sys_disclosure__',
+        action: 'sys_disclosures_v1',
+        details: JSON.stringify(list.slice(0, 200)),
+      }),
+    }).catch(() => {});
+  }
+}
+
+type BookingMetaOverlay = Partial<
+  Pick<
+    AdminBookingView,
+    | 'status'
+    | 'quotedTotalZar'
+    | 'depositPercent'
+    | 'depositZar'
+    | 'finalBalanceZar'
+    | 'quoteNotes'
+    | 'quotedAt'
+    | 'quotedBy'
+    | 'clientAcceptedAt'
+    | 'clientDeclinedReason'
+    | 'completedAt'
+    | 'finalBalancePaidAt'
+    | 'finalBalanceMethod'
+    | 'finalBalanceStatus'
+    | 'finalBalanceNotes'
+    | 'hasFinalBalanceReceipt'
+    | 'finalReceiptOriginalName'
+    | 'googleCalendarEventId'
+  >
+>;
+
+async function readBookingMetaMap(
+  env: CloudflareEnv,
+  bookingReference?: string
+): Promise<Map<string, BookingMetaOverlay>> {
+  const map = new Map<string, BookingMetaOverlay>();
+  if (!hasSupabaseService(env)) return map;
+  try {
+    const filter = bookingReference
+      ? `&booking_reference=ilike.${encodeURIComponent(bookingReference)}`
+      : '';
+    const res = await fetch(
+      sbUrl(
+        env,
+        `/rest/v1/audit_logs?select=booking_reference,details&actor=eq.__sys_bk_meta__&action=eq.sys_bk_meta${filter}&order=created_at.asc&limit=500`
+      ),
+      { headers: supabaseHeaders(env) }
+    );
+    if (!res.ok) return map;
+    const rows = (await res.json()) as Array<{ booking_reference?: string; details?: string }>;
+    for (const row of rows) {
+      const ref = row.booking_reference?.toLowerCase();
+      if (!ref || !row.details) continue;
+      try {
+        const patch = JSON.parse(row.details) as BookingMetaOverlay;
+        map.set(ref, { ...(map.get(ref) || {}), ...patch });
+      } catch {
+        // ignore invalid json
+      }
+    }
+  } catch {
+    // ignore
+  }
+  return map;
+}
+
+async function writeBookingMeta(
+  env: CloudflareEnv,
+  bookingId: string | null,
+  bookingReference: string,
+  patch: BookingMetaOverlay
+): Promise<void> {
+  if (!hasSupabaseService(env)) return;
+  await fetch(sbUrl(env, '/rest/v1/audit_logs'), {
+    method: 'POST',
+    headers: supabaseHeaders(env, { Prefer: 'return=minimal' }),
+    body: JSON.stringify({
+      booking_id: bookingId,
+      booking_reference: bookingReference,
+      actor: '__sys_bk_meta__',
+      action: 'sys_bk_meta',
+      details: JSON.stringify(patch),
+    }),
+  }).catch(() => {});
+}
+
+function applyBookingMeta(
+  base: AdminBookingView,
+  meta?: BookingMetaOverlay
+): AdminBookingView {
+  if (!meta) return base;
+  return { ...base, ...meta };
 }
 
 function detectMime(bytes: Uint8Array): 'application/pdf' | 'image/jpeg' | 'image/png' | null {
@@ -572,39 +758,138 @@ function generateEftReference(): string {
 }
 
 async function fetchEdgeCms(env: CloudflareEnv): Promise<CmsContent> {
+  let base: CmsContent | null = null;
+  let baseTs = 0;
   if (env.PROFILE_CACHE) {
     const cached = await env.PROFILE_CACHE.get(CMS_CACHE_KEY);
     if (cached) {
       try {
-        return JSON.parse(cached) as CmsContent;
+        base = JSON.parse(cached) as CmsContent;
+        baseTs = Date.parse(base.updatedAt || '') || 0;
       } catch {
         // ignore invalid cache
       }
     }
   }
   if (hasSupabaseService(env)) {
+    if (!base) {
+      try {
+        const res = await fetch(
+          sbUrl(env, '/rest/v1/studio_cms?select=content,updated_at&id=eq.main&limit=1'),
+          { headers: supabaseHeaders(env) }
+        );
+        if (res.ok) {
+          const rows = (await res.json()) as Array<{ content?: CmsContent; updated_at?: string }>;
+          if (rows[0]?.content) {
+            base = sanitizeCmsContent(rows[0].content);
+            baseTs = Date.parse(rows[0].updated_at || base.updatedAt || '') || 0;
+          }
+        }
+      } catch {
+        // fall through cleanly
+      }
+    }
     try {
-      const res = await fetch(
-        sbUrl(env, '/rest/v1/studio_cms?select=content&id=eq.main&limit=1'),
+      const fallbackRes = await fetch(
+        sbUrl(
+          env,
+          '/rest/v1/audit_logs?select=action,details,created_at&actor=eq.__sys_cms__&action=in.(sys_cms_snapshot,sys_notification_email)&order=created_at.desc&limit=10'
+        ),
         { headers: supabaseHeaders(env) }
       );
-      if (res.ok) {
-        const rows = (await res.json()) as Array<{ content?: CmsContent }>;
-        if (rows[0]?.content) {
-          const sanitized = sanitizeCmsContent(rows[0].content);
-          if (env.PROFILE_CACHE) {
-            await env.PROFILE_CACHE.put(CMS_CACHE_KEY, JSON.stringify(sanitized), {
-              expirationTtl: 3600,
+      if (fallbackRes.ok) {
+        const rows = (await fallbackRes.json()) as Array<{
+          action?: string;
+          details?: string;
+          created_at?: string;
+        }>;
+        const snapRow = rows.find((r) => r.action === 'sys_cms_snapshot' && r.details);
+        if (snapRow?.details) {
+          const snapTs = Date.parse(snapRow.created_at || '') || 0;
+          if (!base || snapTs > baseTs) {
+            try {
+              base = sanitizeCmsContent(JSON.parse(snapRow.details));
+              baseTs = snapTs;
+            } catch {
+              // ignore
+            }
+          }
+        }
+        const emailRow = rows.find(
+          (r) => r.action === 'sys_notification_email' && r.details !== undefined
+        );
+        if (emailRow) {
+          const emailTs = Date.parse(emailRow.created_at || '') || 0;
+          if (!base || emailTs >= baseTs) {
+            return sanitizeCmsContent({
+              ...(base || DEFAULT_CMS_CONTENT),
+              studioSettings: {
+                ...(base || DEFAULT_CMS_CONTENT).studioSettings,
+                adminNotificationEmail: String(emailRow.details || '').trim().toLowerCase(),
+              },
             });
           }
-          return sanitized;
         }
       }
     } catch {
-      // fall through cleanly to defaults if table is absent
+      // ignore
     }
   }
-  return DEFAULT_CMS_CONTENT;
+  return base || DEFAULT_CMS_CONTENT;
+}
+
+async function persistEdgeCms(
+  env: CloudflareEnv,
+  updated: CmsContent,
+  notifEmailOnly?: string
+): Promise<boolean> {
+  let persisted = false;
+  if (env.PROFILE_CACHE) {
+    await env.PROFILE_CACHE.put(CMS_CACHE_KEY, JSON.stringify(updated), {
+      expirationTtl: 86400,
+    }).catch(() => {});
+    persisted = true;
+  }
+  if (hasSupabaseService(env)) {
+    const cmsRes = await fetch(sbUrl(env, '/rest/v1/studio_cms?on_conflict=id'), {
+      method: 'POST',
+      headers: supabaseHeaders(env, { Prefer: 'resolution=merge-duplicates,return=minimal' }),
+      body: JSON.stringify({
+        id: 'main',
+        content: updated,
+        updated_at: updated.updatedAt,
+      }),
+    }).catch(() => null);
+    if (cmsRes && cmsRes.ok) {
+      persisted = true;
+    } else {
+      const logPayload =
+        notifEmailOnly !== undefined
+          ? {
+              booking_id: null,
+              booking_reference: null,
+              actor: '__sys_cms__',
+              action: 'sys_notification_email',
+              details: notifEmailOnly,
+            }
+          : {
+              booking_id: null,
+              booking_reference: null,
+              actor: '__sys_cms__',
+              action: 'sys_cms_snapshot',
+              details: JSON.stringify(updated),
+            };
+      const logRes = await fetch(sbUrl(env, '/rest/v1/audit_logs'), {
+        method: 'POST',
+        headers: supabaseHeaders(env, { Prefer: 'return=minimal' }),
+        body: JSON.stringify(logPayload),
+      }).catch(() => null);
+      if (logRes && logRes.ok) {
+        persisted = true;
+      }
+    }
+  }
+  return persisted;
 }
 
 function safeCsvCell(value: string | number | null | undefined): string {
@@ -929,7 +1214,8 @@ async function uploadToSupabaseBucket(
     body: bytes.slice().buffer,
   });
   if (!res.ok) {
-    throw new Error('Failed to store uploaded file securely.');
+    const storageErr = await parseSupabaseError(res, `Storage upload to "${bucket}" failed`);
+    throw new Error(storageErr);
   }
   return {
     path: storedPath,
@@ -1154,11 +1440,11 @@ async function handleApiInner(
         fetch(
           sbUrl(
             env,
-            `/rest/v1/bookings?select=slot_time,status&artist_id=eq.${encodeURIComponent(
+            `/rest/v1/bookings?select=reference,slot_time,status&artist_id=eq.${encodeURIComponent(
               artistId
             )}&slot_date=eq.${encodeURIComponent(
               date
-            )}&status=in.(confirmed,pending_verification)`
+            )}&status=in.(confirmed,deposit_pending_verification,pending_verification)`
           ),
           { headers: supabaseHeaders(env) }
         ),
@@ -1169,10 +1455,23 @@ async function handleApiInner(
         rows.forEach((r) => blockedTimes.add(r.slot_time));
       }
       if (bkRes.ok) {
-        const rows = (await bkRes.json()) as Array<{ slot_time: string; status: string }>;
-        rows.forEach((r) =>
-          bookedMap.set(r.slot_time, r.status === 'confirmed' ? 'booked' : 'held')
-        );
+        const rows = (await bkRes.json()) as Array<{
+          reference?: string;
+          slot_time: string;
+          status: string;
+        }>;
+        const metaMap = rows.length > 0 ? await readBookingMetaMap(env) : new Map();
+        rows.forEach((r) => {
+          const effStatus =
+            (r.reference ? metaMap.get(r.reference.toLowerCase())?.status : undefined) || r.status;
+          if (
+            effStatus === 'confirmed' ||
+            effStatus === 'deposit_pending_verification' ||
+            effStatus === 'pending_verification'
+          ) {
+            bookedMap.set(r.slot_time, effStatus === 'confirmed' ? 'booked' : 'held');
+          }
+        });
       }
     }
 
@@ -1256,6 +1555,7 @@ async function handleApiInner(
         ? providedRef.replace(/^tattoo-/i, 'Tattoo-')
         : generateEftReference();
 
+      let created: Record<string, unknown> | null = null;
       const rpcRes = await fetch(sbUrl(env, '/rest/v1/rpc/create_booking_with_lock'), {
         method: 'POST',
         headers: supabaseHeaders(env),
@@ -1282,25 +1582,104 @@ async function handleApiInner(
         }),
       });
 
-      if (!rpcRes.ok) {
-        const errText = await rpcRes.text();
+      if (rpcRes.ok) {
+        created = (await rpcRes.json()) as Record<string, unknown>;
+      } else {
+        const errText = await parseSupabaseError(rpcRes, 'Booking insert failed');
         if (errText.includes('SLOT_BLOCKED') || errText.includes('duplicate key') || rpcRes.status === 409) {
           return jsonResponse(
             { error: 'That time slot was just reserved or blocked. Please pick another slot.' },
             409
           );
         }
-        return jsonResponse({ error: 'Unable to record booking request right now.' }, 400);
+
+        // Direct table insert fallback (if RPC isn't installed or failed)
+        const slotKey = `${slotDate}T${slotTime}|${artist.id}`;
+        const blkCheck = await fetch(
+          sbUrl(env, `/rest/v1/blocked_slots?select=id&slot_key=eq.${encodeURIComponent(slotKey)}&limit=1`),
+          { headers: supabaseHeaders(env) }
+        ).catch(() => null);
+        if (blkCheck && blkCheck.ok) {
+          const blockedRows = (await blkCheck.json()) as Array<{ id: string }>;
+          if (blockedRows.length > 0) {
+            return jsonResponse(
+              { error: 'That time slot was just reserved or blocked. Please pick another slot.' },
+              409
+            );
+          }
+        }
+
+        const basePayload = {
+          reference,
+          artist_id: artist.id,
+          artist_name: artist.name,
+          style_id: style?.id || 'custom',
+          style_name: style?.name || 'Custom Design',
+          slot_date: slotDate,
+          slot_time: slotTime,
+          slot_key: slotKey,
+          deposit_zar: 0,
+          client_name: clientName,
+          client_email: clientEmail,
+          client_phone: clientPhone,
+          placement,
+          story_notes: storyNotes,
+          status: 'awaiting_quotation',
+          ref_storage_path: refStored?.path ?? null,
+          ref_original_name: refStored?.originalName ?? null,
+          ref_mime_type: refStored?.mimeType ?? null,
+        };
+
+        let insertRes = await fetch(sbUrl(env, '/rest/v1/bookings'), {
+          method: 'POST',
+          headers: supabaseHeaders(env, { Prefer: 'return=representation' }),
+          body: JSON.stringify(basePayload),
+        });
+
+        if (!insertRes.ok) {
+          const firstErr = await parseSupabaseError(insertRes, errText);
+          if (firstErr.includes('bookings_status_check') || firstErr.includes('check constraint')) {
+            insertRes = await fetch(sbUrl(env, '/rest/v1/bookings'), {
+              method: 'POST',
+              headers: supabaseHeaders(env, { Prefer: 'return=representation' }),
+              body: JSON.stringify({ ...basePayload, status: 'pending_verification' }),
+            });
+          } else {
+            return jsonResponse({ error: firstErr }, 400);
+          }
+        }
+
+        if (!insertRes.ok) {
+          const finalErr = await parseSupabaseError(insertRes, errText);
+          if (finalErr.includes('duplicate key') || insertRes.status === 409) {
+            return jsonResponse(
+              { error: 'That time slot was just reserved or blocked. Please pick another slot.' },
+              409
+            );
+          }
+          return jsonResponse({ error: finalErr }, 400);
+        }
+
+        const insertedRows = (await insertRes.json()) as Array<Record<string, unknown>>;
+        created = insertedRows[0] || { reference };
       }
 
-      const created = (await rpcRes.json()) as Record<string, unknown>;
-      // Explicitly move new request into awaiting_quotation
-      if (created.id) {
-        await fetch(sbUrl(env, `/rest/v1/bookings?id=eq.${encodeURIComponent(String(created.id))}`), {
-          method: 'PATCH',
-          headers: supabaseHeaders(env, { Prefer: 'return=minimal' }),
-          body: JSON.stringify({ status: 'awaiting_quotation', deposit_zar: 0 }),
-        }).catch(() => {});
+      if (created?.id && created.status !== 'awaiting_quotation') {
+        const patchRes = await fetch(
+          sbUrl(env, `/rest/v1/bookings?id=eq.${encodeURIComponent(String(created.id))}`),
+          {
+            method: 'PATCH',
+            headers: supabaseHeaders(env, { Prefer: 'return=minimal' }),
+            body: JSON.stringify({ status: 'awaiting_quotation', deposit_zar: 0 }),
+          }
+        ).catch(() => null);
+        if (!patchRes || !patchRes.ok) {
+          await writeBookingMeta(env, String(created.id), String(created.reference || reference), {
+            status: 'awaiting_quotation',
+            depositZar: 0,
+            depositPercent: edgeCms.studioSettings.depositPercent || 50,
+          });
+        }
       }
 
       const finalRef = String(created.reference || reference);
@@ -1366,7 +1745,9 @@ async function handleApiInner(
     );
     const rows = res.ok ? ((await res.json()) as Array<Record<string, unknown>>) : [];
     if (!rows[0]) return jsonResponse({ error: 'Booking not found.' }, 404);
-    return jsonResponse(toEdgeClientStatus(mapSupabaseBooking(rows[0])));
+    const mapped = mapSupabaseBooking(rows[0]);
+    const metaMap = await readBookingMetaMap(env, mapped.reference);
+    return jsonResponse(toEdgeClientStatus(applyBookingMeta(mapped, metaMap.get(mapped.reference.toLowerCase()))));
   }
 
   // --- Public: Step 3 — Client Accept/Decline Quote ---
@@ -1377,17 +1758,42 @@ async function handleApiInner(
     const action = body.action === 'decline' ? 'decline' : body.action === 'accept' ? 'accept' : '';
     if (!action) return jsonResponse({ error: 'Invalid action.' }, 400);
     const nextStatus = action === 'accept' ? 'accepted' : 'declined';
-    const patchRes = await fetch(
-      sbUrl(env, `/rest/v1/bookings?reference=ilike.${encodeURIComponent(ref)}`),
+    const now = new Date().toISOString();
+    const lookupRes = await fetch(
+      sbUrl(
+        env,
+        `/rest/v1/bookings?select=id,reference,artist_id,artist_name,style_id,style_name,slot_date,slot_time,slot_key,deposit_zar,client_name,client_email,client_phone,placement,story_notes,status,rejection_reason,pop_storage_path,pop_original_name,pop_mime_type,ref_storage_path,ref_original_name,ref_mime_type,created_at,updated_at,verified_at,verified_by&reference=ilike.${encodeURIComponent(
+          ref
+        )}&limit=1`
+      ),
+      { headers: supabaseHeaders(env) }
+    );
+    const foundRows = lookupRes.ok ? ((await lookupRes.json()) as Array<Record<string, unknown>>) : [];
+    if (!foundRows[0]) return jsonResponse({ error: 'Booking not found.' }, 404);
+    const mapped = mapSupabaseBooking(foundRows[0]);
+    await fetch(
+      sbUrl(env, `/rest/v1/bookings?id=eq.${encodeURIComponent(mapped.id)}`),
       {
         method: 'PATCH',
-        headers: supabaseHeaders(env, { Prefer: 'return=representation' }),
-        body: JSON.stringify({ status: nextStatus, updated_at: new Date().toISOString() }),
+        headers: supabaseHeaders(env, { Prefer: 'return=minimal' }),
+        body: JSON.stringify({ status: nextStatus, updated_at: now }),
       }
+    ).catch(() => null);
+    const metaPatch: BookingMetaOverlay = {
+      status: nextStatus,
+      clientAcceptedAt: action === 'accept' ? now : null,
+      clientDeclinedReason: action === 'decline' ? String(body.reason || '') : null,
+    };
+    await writeBookingMeta(env, mapped.id, mapped.reference, metaPatch);
+    const metaMap = await readBookingMetaMap(env, mapped.reference);
+    return jsonResponse(
+      toEdgeClientStatus(
+        applyBookingMeta(
+          { ...mapped, status: nextStatus },
+          { ...(metaMap.get(mapped.reference.toLowerCase()) || {}), ...metaPatch }
+        )
+      )
     );
-    const rows = patchRes.ok ? ((await patchRes.json()) as Array<Record<string, unknown>>) : [];
-    if (!rows[0]) return jsonResponse({ error: 'Booking not found.' }, 404);
-    return jsonResponse(toEdgeClientStatus(mapSupabaseBooking(rows[0])));
   }
 
   // --- Public: Step 4 — Upload Deposit POP after quote acceptance ---
@@ -1400,12 +1806,35 @@ async function handleApiInner(
     if (!body.proofOfPayment?.base64Data) {
       return jsonResponse({ error: 'Proof of payment file is required.' }, 400);
     }
-    const stored = await uploadToSupabaseBucket(env, 'proofs-of-payment', body.proofOfPayment);
-    const patchRes = await fetch(
+    const lookupRes = await fetch(
       sbUrl(
         env,
-        `/rest/v1/bookings?reference=ilike.${encodeURIComponent(ref)}&status=in.(accepted,rejected)`
+        `/rest/v1/bookings?select=id,reference,artist_id,artist_name,style_id,style_name,slot_date,slot_time,slot_key,deposit_zar,client_name,client_email,client_phone,placement,story_notes,status,rejection_reason,pop_storage_path,pop_original_name,pop_mime_type,ref_storage_path,ref_original_name,ref_mime_type,created_at,updated_at,verified_at,verified_by&reference=ilike.${encodeURIComponent(
+          ref
+        )}&limit=1`
       ),
+      { headers: supabaseHeaders(env) }
+    );
+    const foundRows = lookupRes.ok ? ((await lookupRes.json()) as Array<Record<string, unknown>>) : [];
+    if (!foundRows[0]) {
+      return jsonResponse({ error: 'Booking not found.' }, 404);
+    }
+    const metaMap = await readBookingMetaMap(env, String(foundRows[0].reference || ref));
+    const current = applyBookingMeta(
+      mapSupabaseBooking(foundRows[0]),
+      metaMap.get(String(foundRows[0].reference || ref).toLowerCase())
+    );
+    if (current.status !== 'accepted' && current.status !== 'rejected') {
+      return jsonResponse(
+        { error: 'Please accept your quotation before uploading deposit proof of payment.' },
+        409
+      );
+    }
+
+    const stored = await uploadToSupabaseBucket(env, 'proofs-of-payment', body.proofOfPayment);
+    const now = new Date().toISOString();
+    let patchRes = await fetch(
+      sbUrl(env, `/rest/v1/bookings?id=eq.${encodeURIComponent(current.id)}`),
       {
         method: 'PATCH',
         headers: supabaseHeaders(env, { Prefer: 'return=representation' }),
@@ -1414,18 +1843,38 @@ async function handleApiInner(
           pop_storage_path: stored.path,
           pop_original_name: stored.originalName,
           pop_mime_type: stored.mimeType,
-          updated_at: new Date().toISOString(),
+          updated_at: now,
         }),
       }
     );
-    const rows = patchRes.ok ? ((await patchRes.json()) as Array<Record<string, unknown>>) : [];
-    if (!rows[0]) {
-      return jsonResponse(
-        { error: 'Please accept your quotation before uploading deposit proof of payment.' },
-        409
+    if (!patchRes.ok) {
+      patchRes = await fetch(
+        sbUrl(env, `/rest/v1/bookings?id=eq.${encodeURIComponent(current.id)}`),
+        {
+          method: 'PATCH',
+          headers: supabaseHeaders(env, { Prefer: 'return=representation' }),
+          body: JSON.stringify({
+            status: 'pending_verification',
+            pop_storage_path: stored.path,
+            pop_original_name: stored.originalName,
+            pop_mime_type: stored.mimeType,
+            updated_at: now,
+          }),
+        }
       );
     }
-    const mapped = mapSupabaseBooking(rows[0]);
+    if (!patchRes.ok) {
+      return jsonResponse({ error: await parseSupabaseError(patchRes, 'Failed to save proof of payment') }, 502);
+    }
+    const rows = (await patchRes.json()) as Array<Record<string, unknown>>;
+    const updatedBase = rows[0] ? mapSupabaseBooking(rows[0]) : current;
+    await writeBookingMeta(env, updatedBase.id, updatedBase.reference, {
+      status: 'deposit_pending_verification',
+    });
+    const mapped = applyBookingMeta(updatedBase, {
+      ...(metaMap.get(updatedBase.reference.toLowerCase()) || {}),
+      status: 'deposit_pending_verification',
+    });
     const edgeCms = await fetchEdgeCms(env);
     const popSignedUrl = await createSupabaseSignedUrl(env, 'proofs-of-payment', stored.path);
     await dispatchStudioNotification(env, {
@@ -1559,18 +2008,24 @@ async function handleApiInner(
 
     let bookings: ReturnType<typeof toEdgeClientStatus>[] = [];
     if (hasSupabaseService(env)) {
-      const res = await fetch(
-        sbUrl(
-          env,
-          `/rest/v1/bookings?select=id,reference,artist_id,artist_name,style_id,style_name,slot_date,slot_time,slot_key,deposit_zar,client_name,client_email,client_phone,placement,story_notes,status,rejection_reason,pop_storage_path,pop_original_name,pop_mime_type,ref_storage_path,ref_original_name,ref_mime_type,created_at,updated_at,verified_at,verified_by&client_email=ilike.${encodeURIComponent(
-            session.email
-          )}&order=created_at.desc&limit=50`
-        ),
-        { headers: supabaseHeaders(env) }
-      ).catch(() => null);
+      const [res, metaMap] = await Promise.all([
+        fetch(
+          sbUrl(
+            env,
+            `/rest/v1/bookings?select=id,reference,artist_id,artist_name,style_id,style_name,slot_date,slot_time,slot_key,deposit_zar,client_name,client_email,client_phone,placement,story_notes,status,rejection_reason,pop_storage_path,pop_original_name,pop_mime_type,ref_storage_path,ref_original_name,ref_mime_type,created_at,updated_at,verified_at,verified_by&client_email=ilike.${encodeURIComponent(
+              session.email
+            )}&order=created_at.desc&limit=50`
+          ),
+          { headers: supabaseHeaders(env) }
+        ).catch(() => null),
+        readBookingMetaMap(env),
+      ]);
       if (res && res.ok) {
         const rows = (await res.json()) as Array<Record<string, unknown>>;
-        bookings = rows.map((r) => toEdgeClientStatus(mapSupabaseBooking(r)));
+        bookings = rows.map((r) => {
+          const mapped = mapSupabaseBooking(r);
+          return toEdgeClientStatus(applyBookingMeta(mapped, metaMap.get(mapped.reference.toLowerCase())));
+        });
       }
     }
     const allDiscs = await readEdgeDisclosures(env);
@@ -1611,20 +2066,30 @@ async function handleApiInner(
       );
     }
     const mapped = mapSupabaseBooking(rows[0]);
+    const metaMap = await readBookingMetaMap(env, mapped.reference);
+    await writeBookingMeta(env, mapped.id, mapped.reference, {
+      finalBalanceStatus: 'pending_verification',
+      finalReceiptOriginalName: stored.originalName,
+    });
+    const merged = applyBookingMeta(mapped, {
+      ...(metaMap.get(mapped.reference.toLowerCase()) || {}),
+      finalBalanceStatus: 'pending_verification',
+      finalReceiptOriginalName: stored.originalName,
+    });
     const edgeCms = await fetchEdgeCms(env);
     const popSignedUrl = await createSupabaseSignedUrl(env, 'proofs-of-payment', stored.path);
     await dispatchStudioNotification(env, {
       event: 'final_pop_uploaded',
-      reference: mapped.reference,
+      reference: merged.reference,
       toAdminEmail: edgeCms.studioSettings.adminNotificationEmail || BUSINESS_CONFIG.contact.email,
-      subject: `Final Balance POP Uploaded: ${mapped.reference}`,
-      summary: `${mapped.clientName} uploaded final balance EFT proof (${stored.originalName}) under ${mapped.reference}.`,
+      subject: `Final Balance POP Uploaded: ${merged.reference}`,
+      summary: `${merged.clientName} uploaded final balance EFT proof (${stored.originalName}) under ${merged.reference}.`,
       trackingUrl: `${url.origin}/admin`,
       signedFileUrl: popSignedUrl || `proofs-of-payment/${stored.path}`,
       signedFileLabel: `Final Balance POP: ${stored.originalName}`,
     });
     return jsonResponse({
-      ...toEdgeClientStatus(mapped),
+      ...toEdgeClientStatus(merged),
       finalBalanceStatus: 'pending_verification',
       hasFinalBalanceReceipt: true,
       finalReceiptOriginalName: stored.originalName,
@@ -1824,21 +2289,12 @@ async function handleApiInner(
         },
         updatedAt: new Date().toISOString(),
       });
-      if (env.PROFILE_CACHE) {
-        await env.PROFILE_CACHE.put(CMS_CACHE_KEY, JSON.stringify(updated), {
-          expirationTtl: 86400,
-        });
-      }
-      if (hasSupabaseService(env)) {
-        await fetch(sbUrl(env, '/rest/v1/studio_cms?on_conflict=id'), {
-          method: 'POST',
-          headers: supabaseHeaders(env, { Prefer: 'resolution=merge-duplicates,return=minimal' }),
-          body: JSON.stringify({
-            id: 'main',
-            content: updated,
-            updated_at: updated.updatedAt,
-          }),
-        }).catch(() => {});
+      const persisted = await persistEdgeCms(env, updated, email);
+      if (!persisted && hasSupabaseService(env)) {
+        return jsonResponse(
+          { error: 'Could not save notification email to Supabase. Check SUPABASE_SECRET_KEY permissions.' },
+          502
+        );
       }
       return jsonResponse({
         adminNotificationEmail: updated.studioSettings.adminNotificationEmail,
@@ -1849,10 +2305,28 @@ async function handleApiInner(
     }
 
     if (pathname === '/api/admin/settings/test-email' && request.method === 'POST') {
+      const body = (await request.json().catch(() => ({}))) as { email?: string };
+      const overrideEmail = String(body.email || '').trim().toLowerCase();
+      if (overrideEmail && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(overrideEmail)) {
+        return jsonResponse({ error: 'Please enter a valid test email address.' }, 400);
+      }
       const edgeCms = await fetchEdgeCms(env);
       const targetEmail = (
-        edgeCms.studioSettings.adminNotificationEmail || BUSINESS_CONFIG.contact.email
+        overrideEmail ||
+        edgeCms.studioSettings.adminNotificationEmail ||
+        BUSINESS_CONFIG.contact.email
       ).trim();
+      if (overrideEmail && overrideEmail !== edgeCms.studioSettings.adminNotificationEmail) {
+        const updated = sanitizeCmsContent({
+          ...edgeCms,
+          studioSettings: {
+            ...edgeCms.studioSettings,
+            adminNotificationEmail: overrideEmail,
+          },
+          updatedAt: new Date().toISOString(),
+        });
+        await persistEdgeCms(env, updated, overrideEmail);
+      }
       const hasRelay = Boolean(
         env.RESEND_API_KEY?.trim() || env.NOTIFICATION_WEBHOOK_URL?.trim()
       );
@@ -1895,27 +2369,12 @@ async function handleApiInner(
       return jsonResponse({ ok: true, channel: result.channel, recipient: targetEmail });
     }
 
-    // Admin CMS update (works via KV even before optional studio_cms table exists)
+    // Admin CMS update (persists to KV, studio_cms, or audit_logs fallback)
     if (pathname === '/api/admin/cms' && request.method === 'PUT') {
       try {
         const body = await request.json();
         const sanitized = sanitizeCmsContent(body);
-        if (env.PROFILE_CACHE) {
-          await env.PROFILE_CACHE.put(CMS_CACHE_KEY, JSON.stringify(sanitized), {
-            expirationTtl: 86400,
-          });
-        }
-        if (hasSupabaseService(env)) {
-          await fetch(sbUrl(env, '/rest/v1/studio_cms?on_conflict=id'), {
-            method: 'POST',
-            headers: supabaseHeaders(env, { Prefer: 'resolution=merge-duplicates,return=minimal' }),
-            body: JSON.stringify({
-              id: 'main',
-              content: sanitized,
-              updated_at: sanitized.updatedAt,
-            }),
-          }).catch(() => {});
-        }
+        await persistEdgeCms(env, sanitized);
         return jsonResponse(sanitized);
       } catch (err) {
         return jsonResponse(
@@ -1978,16 +2437,24 @@ async function handleApiInner(
       const page = Math.max(1, Number(url.searchParams.get('page') || 1));
       const pageSize = Math.min(50, Math.max(1, Number(url.searchParams.get('pageSize') || 15)));
 
-      const allRes = await fetch(
-        sbUrl(
-          env,
-          '/rest/v1/bookings?select=id,reference,artist_id,artist_name,style_id,style_name,slot_date,slot_time,slot_key,deposit_zar,client_name,client_email,client_phone,placement,story_notes,status,rejection_reason,pop_storage_path,pop_original_name,pop_mime_type,ref_storage_path,ref_original_name,ref_mime_type,created_at,updated_at,verified_at,verified_by&order=created_at.desc&limit=500'
+      const [allRes, metaMap] = await Promise.all([
+        fetch(
+          sbUrl(
+            env,
+            '/rest/v1/bookings?select=id,reference,artist_id,artist_name,style_id,style_name,slot_date,slot_time,slot_key,deposit_zar,client_name,client_email,client_phone,placement,story_notes,status,rejection_reason,pop_storage_path,pop_original_name,pop_mime_type,ref_storage_path,ref_original_name,ref_mime_type,created_at,updated_at,verified_at,verified_by&order=created_at.desc&limit=500'
+          ),
+          { headers: supabaseHeaders(env) }
         ),
-        { headers: supabaseHeaders(env) }
-      );
-      if (!allRes.ok) return jsonResponse({ error: 'Failed to load bookings.' }, 502);
+        readBookingMetaMap(env),
+      ]);
+      if (!allRes.ok) {
+        return jsonResponse({ error: await parseSupabaseError(allRes, 'Failed to load bookings') }, 502);
+      }
       const rawRows = (await allRes.json()) as Array<Record<string, unknown>>;
-      const all = rawRows.map(mapSupabaseBooking);
+      const all = rawRows.map((r) => {
+        const mapped = mapSupabaseBooking(r);
+        return applyBookingMeta(mapped, metaMap.get(mapped.reference.toLowerCase()));
+      });
 
       let filtered = all;
       if (status !== 'all') {
@@ -2048,8 +2515,11 @@ async function handleApiInner(
       const edgeCms = await fetchEdgeCms(env);
       const pct = edgeCms.studioSettings.depositPercent || 50;
       const depositZar = Math.round((total * pct) / 100);
+      const balanceZar = Math.max(0, total - depositZar);
+      const quoteNotes = String(body.quoteNotes || '').slice(0, 800);
       const now = new Date().toISOString();
-      const patchRes = await fetch(
+
+      let patchRes = await fetch(
         sbUrl(env, `/rest/v1/bookings?id=eq.${encodeURIComponent(id)}`),
         {
           method: 'PATCH',
@@ -2061,19 +2531,35 @@ async function handleApiInner(
           }),
         }
       );
-      if (!patchRes.ok) return jsonResponse({ error: 'Failed to issue quote.' }, 502);
+      if (!patchRes.ok) {
+        // Fallback if legacy bookings_status_check rejects 'quoted': update deposit_zar & write meta
+        patchRes = await fetch(
+          sbUrl(env, `/rest/v1/bookings?id=eq.${encodeURIComponent(id)}`),
+          {
+            method: 'PATCH',
+            headers: supabaseHeaders(env, { Prefer: 'return=representation' }),
+            body: JSON.stringify({ deposit_zar: depositZar, updated_at: now }),
+          }
+        );
+      }
+      if (!patchRes.ok) {
+        return jsonResponse({ error: await parseSupabaseError(patchRes, 'Failed to issue quote') }, 502);
+      }
       const rows = (await patchRes.json()) as Array<Record<string, unknown>>;
       if (!rows[0]) return jsonResponse({ error: 'Booking not found.' }, 404);
-      const mapped = {
-        ...mapSupabaseBooking(rows[0]),
+      const base = mapSupabaseBooking(rows[0]);
+      const metaPatch: BookingMetaOverlay = {
+        status: 'quoted',
         quotedTotalZar: total,
         depositPercent: pct,
         depositZar,
-        finalBalanceZar: Math.max(0, total - depositZar),
-        quoteNotes: String(body.quoteNotes || '').slice(0, 800),
+        finalBalanceZar: balanceZar,
+        quoteNotes,
         quotedAt: now,
         quotedBy: session.email,
       };
+      await writeBookingMeta(env, base.id, base.reference, metaPatch);
+      const mapped = applyBookingMeta(base, metaPatch);
       await fetch(sbUrl(env, '/rest/v1/audit_logs'), {
         method: 'POST',
         headers: supabaseHeaders(env, { Prefer: 'return=minimal' }),
@@ -2106,7 +2592,7 @@ async function handleApiInner(
       };
       const method = body.method === 'cash' ? 'cash' : 'eft';
       const now = new Date().toISOString();
-      const patchRes = await fetch(
+      let patchRes = await fetch(
         sbUrl(env, `/rest/v1/bookings?id=eq.${encodeURIComponent(id)}`),
         {
           method: 'PATCH',
@@ -2114,15 +2600,32 @@ async function handleApiInner(
           body: JSON.stringify({ status: 'completed', updated_at: now }),
         }
       );
-      if (!patchRes.ok) return jsonResponse({ error: 'Failed to mark session completed.' }, 502);
+      if (!patchRes.ok) {
+        patchRes = await fetch(
+          sbUrl(env, `/rest/v1/bookings?id=eq.${encodeURIComponent(id)}`),
+          {
+            method: 'PATCH',
+            headers: supabaseHeaders(env, { Prefer: 'return=representation' }),
+            body: JSON.stringify({ updated_at: now }),
+          }
+        );
+      }
+      if (!patchRes.ok) {
+        return jsonResponse({ error: await parseSupabaseError(patchRes, 'Failed to mark session completed') }, 502);
+      }
       const rows = (await patchRes.json()) as Array<Record<string, unknown>>;
       if (!rows[0]) return jsonResponse({ error: 'Booking not found.' }, 404);
-      const mapped = {
-        ...mapSupabaseBooking(rows[0]),
+      const base = mapSupabaseBooking(rows[0]);
+      const metaPatch: BookingMetaOverlay = {
+        status: 'completed',
         completedAt: now,
         finalBalancePaidAt: now,
         finalBalanceMethod: method as 'eft' | 'cash',
+        finalBalanceStatus: 'paid',
+        finalBalanceNotes: String(body.notes || '').slice(0, 400),
       };
+      await writeBookingMeta(env, base.id, base.reference, metaPatch);
+      const mapped = applyBookingMeta(base, metaPatch);
       await fetch(sbUrl(env, '/rest/v1/audit_logs'), {
         method: 'POST',
         headers: supabaseHeaders(env, { Prefer: 'return=minimal' }),
@@ -2204,7 +2707,7 @@ async function handleApiInner(
       const res = await fetch(
         sbUrl(
           env,
-          `/rest/v1/audit_logs?select=id,booking_id,booking_reference,actor,action,details,created_at&order=created_at.desc&limit=${pageSize}&offset=${offset}`
+          `/rest/v1/audit_logs?select=id,booking_id,booking_reference,actor,action,details,created_at&actor=not.like.__sys_*&order=created_at.desc&limit=${pageSize}&offset=${offset}`
         ),
         { headers: supabaseHeaders(env) }
       );
@@ -2289,7 +2792,15 @@ async function handleApiInner(
       if (!patchRes.ok) return jsonResponse({ error: 'Verification update failed.' }, 502);
       const updatedRows = (await patchRes.json()) as Array<Record<string, unknown>>;
       if (!updatedRows[0]) return jsonResponse({ error: 'Booking not found.' }, 404);
-      const updated = mapSupabaseBooking(updatedRows[0]);
+      const base = mapSupabaseBooking(updatedRows[0]);
+      const metaMap = await readBookingMetaMap(env, base.reference);
+      await writeBookingMeta(env, base.id, base.reference, {
+        status: decision as BookingStatus,
+      });
+      const updated = applyBookingMeta(base, {
+        ...(metaMap.get(base.reference.toLowerCase()) || {}),
+        status: decision as BookingStatus,
+      });
 
       await fetch(sbUrl(env, '/rest/v1/audit_logs'), {
         method: 'POST',
@@ -2472,14 +2983,22 @@ async function handleApiInner(
       );
       const rows = bkRes.ok ? ((await bkRes.json()) as Array<Record<string, unknown>>) : [];
       if (!rows[0]) return jsonResponse({ error: 'Booking not found.' }, 404);
-      return jsonResponse({ ...mapSupabaseBooking(rows[0]), googleCalendarEventId: eventId });
+      const base = mapSupabaseBooking(rows[0]);
+      await writeBookingMeta(env, base.id, base.reference, { googleCalendarEventId: eventId });
+      const metaMap = await readBookingMetaMap(env, base.reference);
+      return jsonResponse(
+        applyBookingMeta(base, {
+          ...(metaMap.get(base.reference.toLowerCase()) || {}),
+          googleCalendarEventId: eventId,
+        })
+      );
     }
 
     // Booking Detail with Short-Lived Signed URLs
     const detailMatch = pathname.match(/^\/api\/admin\/bookings\/([^/]+)$/);
     if (detailMatch && request.method === 'GET') {
       const id = detailMatch[1]!;
-      const [bkRes, logRes, allDiscs] = await Promise.all([
+      const [bkRes, logRes, allDiscs, metaMap] = await Promise.all([
         fetch(
           sbUrl(
             env,
@@ -2490,11 +3009,12 @@ async function handleApiInner(
         fetch(
           sbUrl(
             env,
-            `/rest/v1/audit_logs?select=id,booking_id,booking_reference,actor,action,details,created_at&booking_id=eq.${encodeURIComponent(id)}&order=created_at.desc`
+            `/rest/v1/audit_logs?select=id,booking_id,booking_reference,actor,action,details,created_at&booking_id=eq.${encodeURIComponent(id)}&actor=not.like.__sys_*&order=created_at.desc`
           ),
           { headers: supabaseHeaders(env) }
         ),
         readEdgeDisclosures(env),
+        readBookingMetaMap(env),
       ]);
       const rows = bkRes.ok ? ((await bkRes.json()) as Array<Record<string, unknown>>) : [];
       if (!rows[0]) return jsonResponse({ error: 'Booking not found.' }, 404);
@@ -2506,7 +3026,8 @@ async function handleApiInner(
         ? await createSupabaseSignedUrl(env, 'booking-references', String(row.ref_storage_path))
         : null;
       const logs = logRes.ok ? ((await logRes.json()) as Array<Record<string, unknown>>) : [];
-      const mapped = mapSupabaseBooking(row);
+      const base = mapSupabaseBooking(row);
+      const mapped = applyBookingMeta(base, metaMap.get(base.reference.toLowerCase()));
       const disclosures = allDiscs.filter(
         (d) => d.bookingId === mapped.id || d.bookingReference === mapped.reference
       );

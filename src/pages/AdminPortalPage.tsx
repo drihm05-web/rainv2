@@ -463,7 +463,11 @@ export function AdminPortalPage() {
     setFeedback(null);
     setNotifTesting(true);
     try {
-      const res = await sendAdminTestEmail();
+      const target = notifEmailInput.trim();
+      const res = await sendAdminTestEmail(target || undefined);
+      if (res.recipient) {
+        setNotifEmailInput(res.recipient);
+      }
       setFeedback(`Test email dispatched via ${res.channel} to ${res.recipient}. Check your inbox/spam.`);
     } catch (err) {
       if (err instanceof Error && err.message === 'Authentication required.') {
