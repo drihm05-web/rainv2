@@ -653,33 +653,46 @@ function serializeJsonForScript(value: unknown): string {
 
 export function pruneCmsForSsr(cms?: CmsContent | null): CmsContent | null {
   if (!cms || typeof cms !== 'object') return null;
-  const isOversizedData = (str?: string | null) =>
-    Boolean(str && (str.startsWith('data:') || str.length > 512));
+  const extForMime = (dataUri?: string | null) => {
+    if (!dataUri) return '';
+    if (dataUri.startsWith('data:video/webm')) return '.webm';
+    if (dataUri.startsWith('data:video/mp4')) return '.mp4';
+    if (dataUri.startsWith('data:image/png')) return '.png';
+    if (dataUri.startsWith('data:image/webp')) return '.webp';
+    return '.jpg';
+  };
+  const toExternalUrl = (dataUri?: string | null, prefix = 'media') => {
+    if (!dataUri) return '';
+    if (dataUri.startsWith('data:')) {
+      return `/api/media/${prefix}${extForMime(dataUri)}`;
+    }
+    return dataUri;
+  };
 
   return {
     ...cms,
     home: {
       ...cms.home,
-      heroBackgroundUrl: isOversizedData(cms.home?.heroBackgroundUrl)
-        ? STUDIO_ASSETS.heroSession
-        : cms.home?.heroBackgroundUrl,
-      heroPosterUrl: isOversizedData(cms.home?.heroPosterUrl)
-        ? STUDIO_ASSETS.heroSession
-        : cms.home?.heroPosterUrl,
+      heroBackgroundUrl: toExternalUrl(cms.home?.heroBackgroundUrl, 'home-hero'),
+      heroPosterUrl: toExternalUrl(cms.home?.heroPosterUrl, 'home-poster'),
     },
+    about: cms.about
+      ? {
+          ...cms.about,
+          heroBackgroundUrl: toExternalUrl(cms.about.heroBackgroundUrl, 'about-hero'),
+          artistImageUrl: toExternalUrl(cms.about.artistImageUrl, 'about-artist'),
+        }
+      : cms.about,
     portfolioItems: Array.isArray(cms.portfolioItems)
       ? cms.portfolioItems.map((item, idx) => ({
           ...item,
-          imageUrl: isOversizedData(item.imageUrl)
-            ? BUSINESS_CONFIG.portfolioItems[idx % BUSINESS_CONFIG.portfolioItems.length]?.image ||
-              STUDIO_ASSETS.finelineFlorals
-            : item.imageUrl,
+          imageUrl: toExternalUrl(item.imageUrl, `portfolio-${item.id || idx}`),
         }))
       : [],
     healedGallery: Array.isArray(cms.healedGallery)
-      ? cms.healedGallery.map((item) => ({
+      ? cms.healedGallery.map((item, idx) => ({
           ...item,
-          imageUrl: isOversizedData(item.imageUrl) ? '' : item.imageUrl,
+          imageUrl: toExternalUrl(item.imageUrl, `healed-${item.id || idx}`),
         }))
       : [],
   };

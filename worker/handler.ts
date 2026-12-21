@@ -1965,7 +1965,10 @@ function parseDataUri(dataUri?: string | null): { mime: string; bytes: Uint8Arra
   const commaIdx = dataUri.indexOf(',');
   if (commaIdx === -1) return null;
   const meta = dataUri.slice(5, commaIdx);
-  const mime = meta.split(';')[0] || 'application/octet-stream';
+  let mime = meta.split(';')[0] || 'application/octet-stream';
+  if (mime.startsWith('image/') && mime !== 'image/webp' && mime !== 'image/svg+xml') {
+    mime = 'image/webp';
+  }
   const isBase64 = meta.includes(';base64');
   const rawData = dataUri.slice(commaIdx + 1);
   if (isBase64) {
@@ -1976,12 +1979,10 @@ function parseDataUri(dataUri?: string | null): { mime: string; bytes: Uint8Arra
 
 function externalizeCmsMedia(cms: CmsContent): CmsContent {
   const extForMime = (dataUri?: string | null) => {
-    if (!dataUri) return '';
+    if (!dataUri) return '.webp';
     if (dataUri.startsWith('data:video/webm')) return '.webm';
     if (dataUri.startsWith('data:video/mp4')) return '.mp4';
-    if (dataUri.startsWith('data:image/png')) return '.png';
-    if (dataUri.startsWith('data:image/webp')) return '.webp';
-    return '.jpg';
+    return '.webp';
   };
 
   return {
