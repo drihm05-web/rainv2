@@ -1960,6 +1960,113 @@ async function handleApi(
   }
 }
 
+function parseDataUri(dataUri?: string | null): { mime: string; bytes: Uint8Array } | null {
+  if (!dataUri || !dataUri.startsWith('data:')) return null;
+  const commaIdx = dataUri.indexOf(',');
+  if (commaIdx === -1) return null;
+  const meta = dataUri.slice(5, commaIdx);
+  const mime = meta.split(';')[0] || 'application/octet-stream';
+  const isBase64 = meta.includes(';base64');
+  const rawData = dataUri.slice(commaIdx + 1);
+  if (isBase64) {
+    return { mime, bytes: base64ToBytes(rawData) };
+  }
+  return { mime, bytes: ENCODER.encode(decodeURIComponent(rawData)) };
+}
+
+function externalizeCmsMedia(cms: CmsContent): CmsContent {
+  const extForMime = (dataUri?: string | null) => {
+    if (!dataUri) return '';
+    if (dataUri.startsWith('data:video/webm')) return '.webm';
+    if (dataUri.startsWith('data:video/mp4')) return '.mp4';
+    if (dataUri.startsWith('data:image/png')) return '.png';
+    if (dataUri.startsWith('data:image/webp')) return '.webp';
+    return '.jpg';
+  };
+
+  return {
+    ...cms,
+    home: {
+      ...cms.home,
+      heroBackgroundUrl: cms.home?.heroBackgroundUrl?.startsWith('data:')
+        ? `/api/media/home-hero${extForMime(cms.home.heroBackgroundUrl)}`
+        : cms.home?.heroBackgroundUrl,
+      heroPosterUrl: cms.home?.heroPosterUrl?.startsWith('data:')
+        ? `/api/media/home-poster${extForMime(cms.home.heroPosterUrl)}`
+        : cms.home?.heroPosterUrl,
+    },
+    about: cms.about
+      ? {
+          ...cms.about,
+          heroBackgroundUrl: cms.about.heroBackgroundUrl?.startsWith('data:')
+            ? `/api/media/about-hero${extForMime(cms.about.heroBackgroundUrl)}`
+            : cms.about.heroBackgroundUrl,
+          artistImageUrl: cms.about.artistImageUrl?.startsWith('data:')
+            ? `/api/media/about-artist${extForMime(cms.about.artistImageUrl)}`
+            : cms.about.artistImageUrl,
+        }
+      : cms.about,
+    portfolioItems: Array.isArray(cms.portfolioItems)
+      ? cms.portfolioItems.map((item, idx) => ({
+          ...item,
+          imageUrl: item.imageUrl?.startsWith('data:')
+            ? `/api/media/portfolio-${encodeURIComponent(item.id || String(idx))}${extForMime(item.imageUrl)}`
+            : item.imageUrl,
+        }))
+      : [],
+    healedGallery: Array.isArray(cms.healedGallery)
+      ? cms.healedGallery.map((item, idx) => ({
+          ...item,
+          imageUrl: item.imageUrl?.startsWith('data:')
+            ? `/api/media/healed-${encodeURIComponent(item.id || String(idx))}${extForMime(item.imageUrl)}`
+            : item.imageUrl,
+        }))
+      : [],
+  };
+}
+
+async function resolveEdgeMedia(
+  env: CloudflareEnv,
+  rawName: string,
+  ctx?: CfExecutionContext
+): Promise<{ mime: string; bytes: Uint8Array } | null> {
+  const name = decodeURIComponent(rawName).replace(/\.[a-zA-Z0-9]+$/, '');
+  const { cms } = await fetchEdgeCmsWithMeta(env, ctx);
+  if (!cms) return null;
+
+  if (name === 'home-hero') {
+    return parseDataUri(cms.home?.heroBackgroundUrl);
+  }
+  if (name === 'home-poster') {
+    return parseDataUri(cms.home?.heroPosterUrl);
+  }
+  if (name === 'about-hero') {
+    return parseDataUri(cms.about?.heroBackgroundUrl);
+  }
+  if (name === 'about-artist') {
+    return parseDataUri(cms.about?.artistImageUrl);
+  }
+  if (name.startsWith('portfolio-')) {
+    const id = name.replace(/^portfolio-/, '');
+    const item =
+      cms.portfolioItems.find((p) => p.id === id) ||
+      cms.portfolioItems[Number(id)];
+    if (item?.imageUrl) {
+      return parseDataUri(item.imageUrl);
+    }
+  }
+  if (name.startsWith('healed-')) {
+    const id = name.replace(/^healed-/, '');
+    const item =
+      cms.healedGallery.find((h) => h.id === id) ||
+      cms.healedGallery[Number(id)];
+    if (item?.imageUrl) {
+      return parseDataUri(item.imageUrl);
+    }
+  }
+  return null;
+}
+
 async function handleApiInner(
   request: Request,
   url: URL,
@@ -1967,6 +2074,28 @@ async function handleApiInner(
   env: CloudflareEnv,
   ctx?: CfExecutionContext
 ): Promise<Response> {
+  // --- Public: Serve Admin-Uploaded CMS Media (Images & Videos) as Fast HTTP Binaries ---
+  const mediaMatch = pathname.match(/^\/api\/media\/([^/]+)$/);
+  if (mediaMatch && request.method === 'GET') {
+    const mediaName = mediaMatch[1]!;
+    const media = await resolveEdgeMedia(env, mediaName, ctx);
+    if (!media) {
+      return jsonResponse({ error: 'Media not found.' }, 404);
+    }
+    const etag = `"${mediaName}-${media.bytes.byteLength}"`;
+    if (request.headers.get('if-none-match') === etag) {
+      return new Response(null, { status: 304 });
+    }
+    return new Response(media.bytes.slice().buffer as ArrayBuffer, {
+      status: 200,
+      headers: {
+        'Content-Type': media.mime,
+        'Cache-Control': 'public, max-age=2592000, stale-while-revalidate=86400',
+        ETag: etag,
+      },
+    });
+  }
+
   // --- Public: Live CMS Content (no-store so admin edits & deletions take effect immediately) ---
   if (pathname === '/api/cms' && request.method === 'GET') {
     const cmsMeta = await fetchEdgeCmsWithMeta(env, ctx);
@@ -1977,7 +2106,8 @@ async function handleApiInner(
         { 'Cache-Control': 'no-store' }
       );
     }
-    return jsonResponse(cmsMeta.cms, 200, {
+    const leanCms = externalizeCmsMedia(cmsMeta.cms);
+    return jsonResponse(leanCms, 200, {
       'Cache-Control': 'no-store',
     });
   }

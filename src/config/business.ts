@@ -4,7 +4,7 @@
  */
 
 export const STUDIO_ASSETS = {
-  emblem: '/assets/rainsmiles-emblem-96.webp',
+  emblem: '/assets/rainsmiles-logo-44.webp',
   emblemLarge: '/assets/rainsmiles-emblem-416.webp',
   heroSession: '/assets/hero-studio-session.webp',
   heroSessionMobile: '/assets/hero-studio-session-768.webp',
