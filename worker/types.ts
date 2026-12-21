@@ -31,12 +31,16 @@ export interface CloudflareEnv {
   GBP_SYNC_WEBHOOK_SECRET?: string;
 
   SUPABASE_URL?: string;
+  VITE_SUPABASE_URL?: string;
   SUPABASE_PUBLISHABLE_KEY?: string;
   SUPABASE_SECRET_KEY?: string;
   SUPABASE_JWKS_URL?: string;
-  // Legacy Supabase key names (still supported automatically)
+  // Legacy / alias Supabase key names (still supported automatically)
   SUPABASE_ANON_KEY?: string;
   SUPABASE_SERVICE_ROLE_KEY?: string;
+  SUPABASE_SERVICE_KEY?: string;
+  VITE_SUPABASE_PUBLISHABLE_KEY?: string;
+  VITE_SUPABASE_ANON_KEY?: string;
 
   ADMIN_PASSWORD?: string;
   SESSION_SECRET?: string;

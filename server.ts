@@ -805,6 +805,20 @@ async function startServer(): Promise<void> {
         },
       });
 
+      if (!notify.dispatched && notify.error) {
+        await mutateStore((state) => {
+          state.auditLogs.unshift({
+            id: crypto.randomUUID(),
+            bookingId: created.id,
+            bookingReference: created.reference,
+            actor: 'system',
+            action: 'email_delivery_failed',
+            details: `Email notification via ${notify.channel} failed: ${notify.error}`,
+            createdAt: new Date().toISOString(),
+          });
+        }).catch(() => {});
+      }
+
       res.status(201).json({
         reference: created.reference,
         status: created.status,
@@ -2018,6 +2032,47 @@ async function startServer(): Promise<void> {
         process.env.RESEND_API_KEY?.trim() || process.env.NOTIFICATION_WEBHOOK_URL?.trim()
       ),
     });
+  });
+
+  app.post('/api/admin/settings/test-email', requireAdmin, async (req, res) => {
+    const state = loadStore();
+    const targetEmail = (
+      state.cms.studioSettings.adminNotificationEmail || BUSINESS_CONFIG.contact.email
+    ).trim();
+    const env = getNotificationEnv();
+    const hasRelay = Boolean(env.RESEND_API_KEY?.trim() || env.NOTIFICATION_WEBHOOK_URL?.trim());
+    if (!hasRelay) {
+      res.status(400).json({
+        ok: false,
+        channel: 'in_app_only',
+        recipient: targetEmail,
+        error:
+          'RESEND_API_KEY is not set on this server runtime. Add RESEND_API_KEY (and RESEND_FROM_EMAIL if rainsmilesink.co.za is not verified yet in Resend) in environment secrets.',
+      });
+      return;
+    }
+    const result = await dispatchStudioNotification(env, {
+      event: 'booking_requested',
+      reference: 'Tattoo-TEST01',
+      toAdminEmail: targetEmail,
+      subject: 'RainSmiles Ink Test Email Notification',
+      summary: `This is a test booking notification to verify email delivery to ${targetEmail}.`,
+      trackingUrl: `${getBaseUrl(req)}/admin`,
+      payload: {
+        configuredRecipient: targetEmail,
+        sender: env.RESEND_FROM_EMAIL?.trim() || 'RainSmiles Ink <notifications@rainsmilesink.co.za>',
+      },
+    });
+    if (!result.dispatched) {
+      res.status(502).json({
+        ok: false,
+        channel: result.channel,
+        recipient: targetEmail,
+        error: result.error || 'Email relay rejected the test message.',
+      });
+      return;
+    }
+    res.json({ ok: true, channel: result.channel, recipient: targetEmail });
   });
 
   // --- ADMIN API: Private Signed File Streaming ---

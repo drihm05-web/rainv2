@@ -4,6 +4,8 @@ import type {
   AuditLogEntry,
   BlockedSlot,
   BookingStatus,
+  ClientAccountProfile,
+  DisclosureFormRecord,
   GoogleBusinessProfileData,
   GoogleReview,
 } from '../src/types/studio.ts';
@@ -15,8 +17,11 @@ import { buildRobotsTxt, buildSitemapXml, injectSsrHtml } from '../server/ssr.ts
 import type { CfExecutionContext, CloudflareEnv } from './types.ts';
 
 const CMS_CACHE_KEY = 'cms_content_v1';
+const CLIENT_ACCOUNTS_KV_KEY = '__client_accounts_v1';
+const DISCLOSURES_KV_KEY = '__disclosures_v1';
 
 const SESSION_COOKIE_NAME = 'rsi_admin_session';
+const CLIENT_SESSION_COOKIE_NAME = 'rsi_client_session';
 const CONSENT_COOKIE_NAME = 'rsi_consent_pref';
 const PROFILE_CACHE_KEY = 'google_profile_v1';
 const PROFILE_CACHE_TTL_SECONDS = 18 * 60 * 60; // 18 hours
@@ -24,18 +29,48 @@ const MAX_FILE_BYTES = BUSINESS_CONFIG.bookingPolicy.maxFileSizeBytes;
 const ENCODER = new TextEncoder();
 const DECODER = new TextDecoder();
 
-// Ephemeral fallback only when SESSION_SECRET env var is unset
+// Consistent session secret across edge isolates when SESSION_SECRET env var is unset
 let ephemeralSecret: string | null = null;
-function getSessionSecret(env: CloudflareEnv): string {
+async function getSessionSecret(env: CloudflareEnv): Promise<string> {
   if (env.SESSION_SECRET && env.SESSION_SECRET.trim().length >= 16) {
     return env.SESSION_SECRET.trim();
   }
-  if (!ephemeralSecret) {
-    const bytes = new Uint8Array(32);
-    crypto.getRandomValues(bytes);
-    ephemeralSecret = Array.from(bytes)
-      .map((b) => b.toString(16).padStart(2, '0'))
-      .join('');
+  if (ephemeralSecret) return ephemeralSecret;
+
+  const serverRoot =
+    (env.SUPABASE_SECRET_KEY || env.SUPABASE_SERVICE_ROLE_KEY || env.ADMIN_PASSWORD || '').trim();
+  if (serverRoot.length >= 12) {
+    const key = await crypto.subtle.importKey(
+      'raw',
+      ENCODER.encode(serverRoot),
+      { name: 'HMAC', hash: 'SHA-256' },
+      false,
+      ['sign']
+    );
+    const derived = await crypto.subtle.sign(
+      'HMAC',
+      key,
+      ENCODER.encode('rainsmiles-worker-session-secret-v1')
+    );
+    ephemeralSecret = bytesToBase64Url(new Uint8Array(derived));
+    return ephemeralSecret;
+  }
+
+  if (env.PROFILE_CACHE) {
+    const kvSecret = await env.PROFILE_CACHE.get('__session_secret_v1').catch(() => null);
+    if (kvSecret && kvSecret.length >= 32) {
+      ephemeralSecret = kvSecret;
+      return ephemeralSecret;
+    }
+  }
+
+  const bytes = new Uint8Array(32);
+  crypto.getRandomValues(bytes);
+  ephemeralSecret = Array.from(bytes)
+    .map((b) => b.toString(16).padStart(2, '0'))
+    .join('');
+  if (env.PROFILE_CACHE) {
+    await env.PROFILE_CACHE.put('__session_secret_v1', ephemeralSecret).catch(() => {});
   }
   return ephemeralSecret;
 }
@@ -109,7 +144,8 @@ async function signSessionToken(
     exp: Date.now() + ttlHours * 60 * 60 * 1000,
   };
   const encoded = bytesToBase64Url(ENCODER.encode(JSON.stringify(payload)));
-  const sig = await hmacSign(getSessionSecret(env), encoded);
+  const secret = await getSessionSecret(env);
+  const sig = await hmacSign(secret, encoded);
   return `${encoded}.${sig}`;
 }
 
@@ -122,7 +158,8 @@ async function verifySessionToken(
   if (parts.length !== 2) return null;
   const [encoded, sig] = parts;
   if (!encoded || !sig) return null;
-  const expected = await hmacSign(getSessionSecret(env), encoded);
+  const secret = await getSessionSecret(env);
+  const expected = await hmacSign(secret, encoded);
   if (!timingSafeEqualStr(sig, expected)) return null;
   try {
     const parsed = JSON.parse(DECODER.decode(base64UrlToBytes(encoded))) as SessionPayload;
@@ -217,20 +254,129 @@ function getBaseUrl(request: Request, env: CloudflareEnv): string {
   return `${url.protocol}//${url.host}`;
 }
 
+interface ClientSessionPayload {
+  clientId: string;
+  email: string;
+  exp: number;
+}
+
+async function signClientSessionToken(
+  env: CloudflareEnv,
+  clientId: string,
+  email: string,
+  ttlDays = 14
+): Promise<string> {
+  const payload: ClientSessionPayload = {
+    clientId,
+    email,
+    exp: Date.now() + ttlDays * 24 * 60 * 60 * 1000,
+  };
+  const encoded = bytesToBase64Url(ENCODER.encode(JSON.stringify(payload)));
+  const secret = await getSessionSecret(env);
+  const sig = await hmacSign(secret, `client:${encoded}`);
+  return `${encoded}.${sig}`;
+}
+
+async function verifyClientSessionToken(
+  env: CloudflareEnv,
+  token: string | null | undefined
+): Promise<ClientSessionPayload | null> {
+  if (!token) return null;
+  const parts = token.split('.');
+  if (parts.length !== 2) return null;
+  const [encoded, sig] = parts;
+  if (!encoded || !sig) return null;
+  const secret = await getSessionSecret(env);
+  const expected = await hmacSign(secret, `client:${encoded}`);
+  if (!timingSafeEqualStr(sig, expected)) return null;
+  try {
+    const parsed = JSON.parse(DECODER.decode(base64UrlToBytes(encoded))) as ClientSessionPayload;
+    if (!parsed.exp || Date.now() > parsed.exp) return null;
+    if (!parsed.clientId || !parsed.email) return null;
+    return parsed;
+  } catch {
+    return null;
+  }
+}
+
+async function hashEdgePassword(password: string): Promise<string> {
+  const saltBytes = new Uint8Array(16);
+  crypto.getRandomValues(saltBytes);
+  const salt = bytesToBase64Url(saltBytes);
+  const key = await crypto.subtle.importKey('raw', ENCODER.encode(password), 'PBKDF2', false, [
+    'deriveBits',
+  ]);
+  const bits = await crypto.subtle.deriveBits(
+    { name: 'PBKDF2', salt: ENCODER.encode(salt), iterations: 100000, hash: 'SHA-256' },
+    key,
+    256
+  );
+  return `pbkdf2$${salt}$${bytesToBase64Url(new Uint8Array(bits))}`;
+}
+
+async function verifyEdgePassword(password: string, stored: string): Promise<boolean> {
+  const parts = stored.split('$');
+  if (parts.length !== 3 || parts[0] !== 'pbkdf2') return false;
+  const [, salt, expectedHash] = parts;
+  if (!salt || !expectedHash) return false;
+  const key = await crypto.subtle.importKey('raw', ENCODER.encode(password), 'PBKDF2', false, [
+    'deriveBits',
+  ]);
+  const bits = await crypto.subtle.deriveBits(
+    { name: 'PBKDF2', salt: ENCODER.encode(salt), iterations: 100000, hash: 'SHA-256' },
+    key,
+    256
+  );
+  return timingSafeEqualStr(bytesToBase64Url(new Uint8Array(bits)), expectedHash);
+}
+
+function isAtLeast18Edge(dob: string): boolean {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(dob)) return false;
+  const birth = new Date(`${dob}T00:00:00Z`);
+  if (Number.isNaN(birth.getTime())) return false;
+  const today = new Date();
+  let age = today.getUTCFullYear() - birth.getUTCFullYear();
+  const m = today.getUTCMonth() - birth.getUTCMonth();
+  if (m < 0 || (m === 0 && today.getUTCDate() < birth.getUTCDate())) {
+    age -= 1;
+  }
+  return age >= BUSINESS_CONFIG.bookingPolicy.minimumAge && age <= 120;
+}
+
+function getSupabaseUrl(env: CloudflareEnv): string {
+  return (env.SUPABASE_URL || env.VITE_SUPABASE_URL || '').trim().replace(/\/+$/, '');
+}
+
 function getSupabaseSecretKey(env: CloudflareEnv): string {
-  return (env.SUPABASE_SECRET_KEY || env.SUPABASE_SERVICE_ROLE_KEY || '').trim();
+  return (
+    env.SUPABASE_SECRET_KEY ||
+    env.SUPABASE_SERVICE_ROLE_KEY ||
+    env.SUPABASE_SERVICE_KEY ||
+    ''
+  ).trim();
 }
 
 function getSupabasePublishableKey(env: CloudflareEnv): string {
-  return (env.SUPABASE_PUBLISHABLE_KEY || env.SUPABASE_ANON_KEY || '').trim();
+  return (
+    env.SUPABASE_PUBLISHABLE_KEY ||
+    env.SUPABASE_ANON_KEY ||
+    env.VITE_SUPABASE_PUBLISHABLE_KEY ||
+    env.VITE_SUPABASE_ANON_KEY ||
+    ''
+  ).trim();
 }
 
 function hasSupabaseService(env: CloudflareEnv): boolean {
-  return Boolean(
-    env.SUPABASE_URL &&
-      /^https:\/\//.test(env.SUPABASE_URL) &&
-      getSupabaseSecretKey(env)
-  );
+  const url = getSupabaseUrl(env);
+  return Boolean(url && /^https:\/\//i.test(url) && getSupabaseSecretKey(env));
+}
+
+function missingSupabaseDiagnostic(env: CloudflareEnv): string {
+  const missing: string[] = [];
+  const url = getSupabaseUrl(env);
+  if (!url || !/^https:\/\//i.test(url)) missing.push('SUPABASE_URL');
+  if (!getSupabaseSecretKey(env)) missing.push('SUPABASE_SECRET_KEY (or SUPABASE_SERVICE_ROLE_KEY)');
+  return `Cloudflare Pages environment is missing ${missing.join(' & ')}. Add them under Pages -> Settings -> Variables and Secrets (for both Production and Preview) and redeploy.`;
 }
 
 function supabaseHeaders(env: CloudflareEnv, extra: Record<string, string> = {}): Record<string, string> {
@@ -248,7 +394,140 @@ function supabaseHeaders(env: CloudflareEnv, extra: Record<string, string> = {})
 }
 
 function sbUrl(env: CloudflareEnv, pathAndQuery: string): string {
-  return `${(env.SUPABASE_URL || '').replace(/\/+$/, '')}${pathAndQuery}`;
+  return `${getSupabaseUrl(env)}${pathAndQuery}`;
+}
+
+interface StoredEdgeClient extends ClientAccountProfile {
+  passwordHash: string;
+}
+
+async function readEdgeClients(env: CloudflareEnv): Promise<StoredEdgeClient[]> {
+  if (hasSupabaseService(env)) {
+    try {
+      const res = await fetch(
+        sbUrl(
+          env,
+          '/rest/v1/client_accounts?select=id,first_name,last_name,phone,email,date_of_birth,password_hash,created_at&limit=500'
+        ),
+        { headers: supabaseHeaders(env) }
+      );
+      if (res.ok) {
+        const rows = (await res.json()) as Array<Record<string, unknown>>;
+        return rows.map((r) => ({
+          id: String(r.id),
+          firstName: String(r.first_name || ''),
+          lastName: String(r.last_name || ''),
+          phone: String(r.phone || ''),
+          email: String(r.email || '').toLowerCase(),
+          dateOfBirth: String(r.date_of_birth || ''),
+          passwordHash: String(r.password_hash || ''),
+          createdAt: String(r.created_at || ''),
+        }));
+      }
+    } catch {
+      // fall through to KV fallback
+    }
+  }
+  if (env.PROFILE_CACHE) {
+    const cached = await env.PROFILE_CACHE.get(CLIENT_ACCOUNTS_KV_KEY).catch(() => null);
+    if (cached) {
+      try {
+        return JSON.parse(cached) as StoredEdgeClient[];
+      } catch {
+        return [];
+      }
+    }
+  }
+  return [];
+}
+
+async function saveEdgeClient(env: CloudflareEnv, client: StoredEdgeClient): Promise<void> {
+  if (hasSupabaseService(env)) {
+    const res = await fetch(sbUrl(env, '/rest/v1/client_accounts'), {
+      method: 'POST',
+      headers: supabaseHeaders(env, { Prefer: 'return=minimal' }),
+      body: JSON.stringify({
+        id: client.id,
+        first_name: client.firstName,
+        last_name: client.lastName,
+        phone: client.phone,
+        email: client.email,
+        date_of_birth: client.dateOfBirth,
+        password_hash: client.passwordHash,
+        created_at: client.createdAt,
+      }),
+    }).catch(() => null);
+    if (res && res.ok) return;
+  }
+  if (env.PROFILE_CACHE) {
+    const existing = await readEdgeClients(env);
+    existing.unshift(client);
+    await env.PROFILE_CACHE.put(CLIENT_ACCOUNTS_KV_KEY, JSON.stringify(existing));
+  }
+}
+
+async function readEdgeDisclosures(env: CloudflareEnv): Promise<DisclosureFormRecord[]> {
+  if (hasSupabaseService(env)) {
+    try {
+      const res = await fetch(
+        sbUrl(env, '/rest/v1/disclosures?select=*&order=sent_at.desc&limit=500'),
+        { headers: supabaseHeaders(env) }
+      );
+      if (res.ok) {
+        const rows = (await res.json()) as Array<Record<string, unknown>>;
+        return rows.map((r) => ({
+          id: String(r.id),
+          bookingId: r.booking_id ? String(r.booking_id) : null,
+          bookingReference: String(r.booking_reference || ''),
+          clientId: r.client_id ? String(r.client_id) : null,
+          clientEmail: String(r.client_email || '').toLowerCase(),
+          title: String(r.title || ''),
+          instructions: String(r.instructions || ''),
+          fileUrl: String(r.file_url || ''),
+          fileName: String(r.file_name || ''),
+          status: r.status === 'acknowledged' ? 'acknowledged' : 'sent',
+          completionMethod:
+            r.completion_method === 'printed_upload'
+              ? 'printed_upload'
+              : r.completion_method === 'digital'
+              ? 'digital'
+              : null,
+          sentAt: String(r.sent_at || ''),
+          sentBy: String(r.sent_by || 'admin'),
+          acknowledgedAt: r.acknowledged_at ? String(r.acknowledged_at) : null,
+          signatureName: r.signature_name ? String(r.signature_name) : null,
+          attestedConsent: Boolean(r.attested_consent),
+          requiresBeforeSession: r.requires_before_session !== false,
+          signedIp: r.signed_ip ? String(r.signed_ip) : null,
+          signedUserAgent: r.signed_user_agent ? String(r.signed_user_agent) : null,
+          signatureSignedUrl: r.signature_data_url ? String(r.signature_data_url) : null,
+          signedDocumentUrl: r.signed_document_url ? String(r.signed_document_url) : null,
+        }));
+      }
+    } catch {
+      // fall through to KV
+    }
+  }
+  if (env.PROFILE_CACHE) {
+    const cached = await env.PROFILE_CACHE.get(DISCLOSURES_KV_KEY).catch(() => null);
+    if (cached) {
+      try {
+        return JSON.parse(cached) as DisclosureFormRecord[];
+      } catch {
+        return [];
+      }
+    }
+  }
+  return [];
+}
+
+async function persistEdgeDisclosures(
+  env: CloudflareEnv,
+  list: DisclosureFormRecord[]
+): Promise<void> {
+  if (env.PROFILE_CACHE) {
+    await env.PROFILE_CACHE.put(DISCLOSURES_KV_KEY, JSON.stringify(list));
+  }
 }
 
 function detectMime(bytes: Uint8Array): 'application/pdf' | 'image/jpeg' | 'image/png' | null {
@@ -763,6 +1042,23 @@ async function handleApi(
   pathname: string,
   env: CloudflareEnv
 ): Promise<Response> {
+  try {
+    return await handleApiInner(request, url, pathname, env);
+  } catch (err) {
+    console.error('[worker/api] Unhandled error:', err);
+    return jsonResponse(
+      { error: err instanceof Error ? err.message : 'Unexpected edge API error.' },
+      500
+    );
+  }
+}
+
+async function handleApiInner(
+  request: Request,
+  url: URL,
+  pathname: string,
+  env: CloudflareEnv
+): Promise<Response> {
   // --- Public: Batched Edge-Cached CMS Content ---
   if (pathname === '/api/cms' && request.method === 'GET') {
     const cms = await fetchEdgeCms(env);
@@ -1152,6 +1448,275 @@ async function handleApi(
     return jsonResponse(toEdgeClientStatus(mapped));
   }
 
+  // --- Client Accounts & Portal ---
+  if (pathname === '/api/client/auth/status' && request.method === 'GET') {
+    const cookies = parseCookies(request.headers.get('cookie'));
+    const session = await verifyClientSessionToken(env, cookies[CLIENT_SESSION_COOKIE_NAME]);
+    if (!session) {
+      return jsonResponse({ authenticated: false, client: null });
+    }
+    const clients = await readEdgeClients(env);
+    const found = clients.find((c) => c.id === session.clientId);
+    if (!found) {
+      return jsonResponse({ authenticated: false, client: null }, 200, {
+        'Set-Cookie': makeCookie(CLIENT_SESSION_COOKIE_NAME, '', 0),
+      });
+    }
+    const { passwordHash: _omit, ...profile } = found;
+    return jsonResponse({ authenticated: true, client: profile });
+  }
+
+  if (pathname === '/api/client/auth/register' && request.method === 'POST') {
+    if (!hasValidCsrfOrigin(request)) {
+      return jsonResponse({ error: 'Request origin verification failed.' }, 403);
+    }
+    const body = (await request.json().catch(() => ({}))) as Record<string, unknown>;
+    const firstName = String(body.firstName || '').trim().slice(0, 60);
+    const lastName = String(body.lastName || '').trim().slice(0, 60);
+    const phone = String(body.phone || '').trim().slice(0, 40);
+    const email = String(body.email || '').trim().toLowerCase().slice(0, 160);
+    const dateOfBirth = String(body.dateOfBirth || '').trim();
+    const password = String(body.password || '');
+
+    if (firstName.length < 2 || lastName.length < 2) {
+      return jsonResponse({ error: 'Please provide your first and last name.' }, 400);
+    }
+    if (phone.replace(/[^\d]/g, '').length < 7) {
+      return jsonResponse({ error: 'Please provide a valid phone or WhatsApp number.' }, 400);
+    }
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+      return jsonResponse({ error: 'Please provide a valid email address.' }, 400);
+    }
+    if (!isAtLeast18Edge(dateOfBirth)) {
+      return jsonResponse(
+        {
+          error: `You must be at least ${BUSINESS_CONFIG.bookingPolicy.minimumAge} years old to create an account and book a tattoo session.`,
+        },
+        400
+      );
+    }
+    if (password.length < 8) {
+      return jsonResponse({ error: 'Password must be at least 8 characters.' }, 400);
+    }
+
+    const existing = await readEdgeClients(env);
+    if (existing.some((c) => c.email === email)) {
+      return jsonResponse(
+        { error: 'An account with this email already exists. Please sign in instead.' },
+        409
+      );
+    }
+    const client: StoredEdgeClient = {
+      id: crypto.randomUUID(),
+      firstName,
+      lastName,
+      phone,
+      email,
+      dateOfBirth,
+      passwordHash: await hashEdgePassword(password),
+      createdAt: new Date().toISOString(),
+    };
+    await saveEdgeClient(env, client);
+    const token = await signClientSessionToken(env, client.id, client.email);
+    const { passwordHash: _omit, ...profile } = client;
+    return jsonResponse({ authenticated: true, client: profile }, 201, {
+      'Set-Cookie': makeCookie(CLIENT_SESSION_COOKIE_NAME, token, 60 * 60 * 24 * 14),
+    });
+  }
+
+  if (pathname === '/api/client/auth/login' && request.method === 'POST') {
+    if (!hasValidCsrfOrigin(request)) {
+      return jsonResponse({ error: 'Request origin verification failed.' }, 403);
+    }
+    const body = (await request.json().catch(() => ({}))) as { email?: string; password?: string };
+    const email = String(body.email || '').trim().toLowerCase();
+    const password = String(body.password || '');
+    if (!email || !password) {
+      return jsonResponse({ error: 'Email and password are required.' }, 400);
+    }
+    const clients = await readEdgeClients(env);
+    const found = clients.find((c) => c.email === email);
+    if (!found || !(await verifyEdgePassword(password, found.passwordHash))) {
+      return jsonResponse({ error: 'Invalid email or password.' }, 401);
+    }
+    const token = await signClientSessionToken(env, found.id, found.email);
+    const { passwordHash: _omit, ...profile } = found;
+    return jsonResponse({ authenticated: true, client: profile }, 200, {
+      'Set-Cookie': makeCookie(CLIENT_SESSION_COOKIE_NAME, token, 60 * 60 * 24 * 14),
+    });
+  }
+
+  if (pathname === '/api/client/auth/logout' && request.method === 'POST') {
+    return jsonResponse({ ok: true }, 200, {
+      'Set-Cookie': makeCookie(CLIENT_SESSION_COOKIE_NAME, '', 0),
+    });
+  }
+
+  if (pathname === '/api/client/bookings' && request.method === 'GET') {
+    const cookies = parseCookies(request.headers.get('cookie'));
+    const session = await verifyClientSessionToken(env, cookies[CLIENT_SESSION_COOKIE_NAME]);
+    if (!session) return jsonResponse({ error: 'Please sign in to your client account.' }, 401);
+
+    let bookings: ReturnType<typeof toEdgeClientStatus>[] = [];
+    if (hasSupabaseService(env)) {
+      const res = await fetch(
+        sbUrl(
+          env,
+          `/rest/v1/bookings?select=id,reference,artist_id,artist_name,style_id,style_name,slot_date,slot_time,slot_key,deposit_zar,client_name,client_email,client_phone,placement,story_notes,status,rejection_reason,pop_storage_path,pop_original_name,pop_mime_type,ref_storage_path,ref_original_name,ref_mime_type,created_at,updated_at,verified_at,verified_by&client_email=ilike.${encodeURIComponent(
+            session.email
+          )}&order=created_at.desc&limit=50`
+        ),
+        { headers: supabaseHeaders(env) }
+      ).catch(() => null);
+      if (res && res.ok) {
+        const rows = (await res.json()) as Array<Record<string, unknown>>;
+        bookings = rows.map((r) => toEdgeClientStatus(mapSupabaseBooking(r)));
+      }
+    }
+    const allDiscs = await readEdgeDisclosures(env);
+    const disclosures = allDiscs.filter(
+      (d) =>
+        d.clientId === session.clientId ||
+        d.clientEmail.toLowerCase() === session.email.toLowerCase()
+    );
+    return jsonResponse({ bookings, disclosures }, 200, { 'Cache-Control': 'private, no-store' });
+  }
+
+  const finalProofMatch = pathname.match(/^\/api\/bookings\/([^/]+)\/final-proof$/);
+  if (finalProofMatch && request.method === 'POST' && hasSupabaseService(env)) {
+    const ref = decodeURIComponent(finalProofMatch[1]!);
+    const body = (await request.json().catch(() => ({}))) as {
+      proofOfPayment?: { name?: string; mimeType?: string; base64Data?: string };
+    };
+    if (!body.proofOfPayment?.base64Data) {
+      return jsonResponse({ error: 'Final balance proof of payment is required.' }, 400);
+    }
+    const stored = await uploadToSupabaseBucket(env, 'proofs-of-payment', body.proofOfPayment);
+    const patchRes = await fetch(
+      sbUrl(
+        env,
+        `/rest/v1/bookings?reference=ilike.${encodeURIComponent(ref)}&status=eq.confirmed`
+      ),
+      {
+        method: 'PATCH',
+        headers: supabaseHeaders(env, { Prefer: 'return=representation' }),
+        body: JSON.stringify({ updated_at: new Date().toISOString() }),
+      }
+    );
+    const rows = patchRes.ok ? ((await patchRes.json()) as Array<Record<string, unknown>>) : [];
+    if (!rows[0]) {
+      return jsonResponse(
+        { error: 'Final balance payment is only available for confirmed bookings.' },
+        409
+      );
+    }
+    const mapped = mapSupabaseBooking(rows[0]);
+    const edgeCms = await fetchEdgeCms(env);
+    const popSignedUrl = await createSupabaseSignedUrl(env, 'proofs-of-payment', stored.path);
+    await dispatchStudioNotification(env, {
+      event: 'final_pop_uploaded',
+      reference: mapped.reference,
+      toAdminEmail: edgeCms.studioSettings.adminNotificationEmail || BUSINESS_CONFIG.contact.email,
+      subject: `Final Balance POP Uploaded: ${mapped.reference}`,
+      summary: `${mapped.clientName} uploaded final balance EFT proof (${stored.originalName}) under ${mapped.reference}.`,
+      trackingUrl: `${url.origin}/admin`,
+      signedFileUrl: popSignedUrl || `proofs-of-payment/${stored.path}`,
+      signedFileLabel: `Final Balance POP: ${stored.originalName}`,
+    });
+    return jsonResponse({
+      ...toEdgeClientStatus(mapped),
+      finalBalanceStatus: 'pending_verification',
+      hasFinalBalanceReceipt: true,
+      finalReceiptOriginalName: stored.originalName,
+    });
+  }
+
+  const clientDiscAckMatch = pathname.match(/^\/api\/client\/disclosures\/([^/]+)\/acknowledge$/);
+  if (clientDiscAckMatch && request.method === 'POST') {
+    const cookies = parseCookies(request.headers.get('cookie'));
+    const session = await verifyClientSessionToken(env, cookies[CLIENT_SESSION_COOKIE_NAME]);
+    if (!session) return jsonResponse({ error: 'Please sign in to your client account.' }, 401);
+    const discId = clientDiscAckMatch[1]!;
+    const body = (await request.json().catch(() => ({}))) as {
+      signatureName?: string;
+      attestedConsent?: boolean;
+      signatureDataUrl?: string | null;
+    };
+    const signatureName = String(body.signatureName || '').trim().slice(0, 120);
+    if (signatureName.length < 3 || !body.attestedConsent) {
+      return jsonResponse(
+        { error: 'Type your full legal name and tick the consent attestation box.' },
+        400
+      );
+    }
+    const all = await readEdgeDisclosures(env);
+    const idx = all.findIndex((d) => d.id === discId);
+    if (idx === -1) return jsonResponse({ error: 'Disclosure form not found.' }, 404);
+    const disc = all[idx]!;
+    if (disc.clientId !== session.clientId && disc.clientEmail.toLowerCase() !== session.email.toLowerCase()) {
+      return jsonResponse({ error: 'You do not have access to this disclosure form.' }, 403);
+    }
+    const now = new Date().toISOString();
+    const updated: DisclosureFormRecord = {
+      ...disc,
+      status: 'acknowledged',
+      completionMethod: 'digital',
+      acknowledgedAt: now,
+      signatureName,
+      attestedConsent: true,
+      signatureSignedUrl: body.signatureDataUrl ? String(body.signatureDataUrl) : null,
+    };
+    all[idx] = updated;
+    await persistEdgeDisclosures(env, all);
+    if (hasSupabaseService(env)) {
+      await fetch(sbUrl(env, `/rest/v1/disclosures?id=eq.${encodeURIComponent(discId)}`), {
+        method: 'PATCH',
+        headers: supabaseHeaders(env, { Prefer: 'return=minimal' }),
+        body: JSON.stringify({
+          status: 'acknowledged',
+          completion_method: 'digital',
+          acknowledged_at: now,
+          signature_name: signatureName,
+          attested_consent: true,
+          signature_data_url: body.signatureDataUrl || null,
+        }),
+      }).catch(() => {});
+    }
+    return jsonResponse(updated);
+  }
+
+  const clientDiscUploadMatch = pathname.match(/^\/api\/client\/disclosures\/([^/]+)\/upload-signed$/);
+  if (clientDiscUploadMatch && request.method === 'POST') {
+    const cookies = parseCookies(request.headers.get('cookie'));
+    const session = await verifyClientSessionToken(env, cookies[CLIENT_SESSION_COOKIE_NAME]);
+    if (!session) return jsonResponse({ error: 'Please sign in to your client account.' }, 401);
+    const discId = clientDiscUploadMatch[1]!;
+    const body = (await request.json().catch(() => ({}))) as {
+      signedDocument?: { name?: string; mimeType?: string; base64Data?: string };
+    };
+    if (!body.signedDocument?.base64Data) {
+      return jsonResponse({ error: 'Please attach a signed disclosure scan or photo.' }, 400);
+    }
+    const all = await readEdgeDisclosures(env);
+    const idx = all.findIndex((d) => d.id === discId);
+    if (idx === -1) return jsonResponse({ error: 'Disclosure form not found.' }, 404);
+    const disc = all[idx]!;
+    if (disc.clientId !== session.clientId && disc.clientEmail.toLowerCase() !== session.email.toLowerCase()) {
+      return jsonResponse({ error: 'You do not have access to this disclosure form.' }, 403);
+    }
+    const now = new Date().toISOString();
+    const updated: DisclosureFormRecord = {
+      ...disc,
+      status: 'acknowledged',
+      completionMethod: 'printed_upload',
+      acknowledgedAt: now,
+      signedDocumentUrl: String(body.signedDocument.base64Data),
+    };
+    all[idx] = updated;
+    await persistEdgeDisclosures(env, all);
+    return jsonResponse(updated);
+  }
+
   // --- Auth Status ---
   if (pathname === '/api/auth/status' && request.method === 'GET') {
     const session = await getAdminSession(request, env);
@@ -1233,6 +1798,103 @@ async function handleApi(
     ) {
       return jsonResponse({ error: 'Request origin verification failed.' }, 403);
     }
+    if (pathname === '/api/admin/settings/notifications' && request.method === 'GET') {
+      const edgeCms = await fetchEdgeCms(env);
+      const hasResend = Boolean(env.RESEND_API_KEY?.trim());
+      const hasWebhook = Boolean(env.NOTIFICATION_WEBHOOK_URL?.trim());
+      return jsonResponse({
+        adminNotificationEmail: edgeCms.studioSettings.adminNotificationEmail || '',
+        emailRelayConfigured: hasResend || hasWebhook,
+        relayProvider: hasWebhook ? 'webhook' : hasResend ? 'resend' : 'in_app_only',
+      });
+    }
+
+    if (pathname === '/api/admin/settings/notification-email' && request.method === 'PUT') {
+      const body = (await request.json().catch(() => ({}))) as { adminNotificationEmail?: string };
+      const email = String(body.adminNotificationEmail || '').trim().toLowerCase();
+      if (email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+        return jsonResponse({ error: 'Please enter a valid notification email address.' }, 400);
+      }
+      const current = await fetchEdgeCms(env);
+      const updated = sanitizeCmsContent({
+        ...current,
+        studioSettings: {
+          ...current.studioSettings,
+          adminNotificationEmail: email,
+        },
+        updatedAt: new Date().toISOString(),
+      });
+      if (env.PROFILE_CACHE) {
+        await env.PROFILE_CACHE.put(CMS_CACHE_KEY, JSON.stringify(updated), {
+          expirationTtl: 86400,
+        });
+      }
+      if (hasSupabaseService(env)) {
+        await fetch(sbUrl(env, '/rest/v1/studio_cms?on_conflict=id'), {
+          method: 'POST',
+          headers: supabaseHeaders(env, { Prefer: 'resolution=merge-duplicates,return=minimal' }),
+          body: JSON.stringify({
+            id: 'main',
+            content: updated,
+            updated_at: updated.updatedAt,
+          }),
+        }).catch(() => {});
+      }
+      return jsonResponse({
+        adminNotificationEmail: updated.studioSettings.adminNotificationEmail,
+        emailRelayConfigured: Boolean(
+          env.RESEND_API_KEY?.trim() || env.NOTIFICATION_WEBHOOK_URL?.trim()
+        ),
+      });
+    }
+
+    if (pathname === '/api/admin/settings/test-email' && request.method === 'POST') {
+      const edgeCms = await fetchEdgeCms(env);
+      const targetEmail = (
+        edgeCms.studioSettings.adminNotificationEmail || BUSINESS_CONFIG.contact.email
+      ).trim();
+      const hasRelay = Boolean(
+        env.RESEND_API_KEY?.trim() || env.NOTIFICATION_WEBHOOK_URL?.trim()
+      );
+      if (!hasRelay) {
+        return jsonResponse(
+          {
+            ok: false,
+            channel: 'in_app_only',
+            recipient: targetEmail,
+            error:
+              'RESEND_API_KEY is not configured in Cloudflare Workers Variables and Secrets.',
+          },
+          400
+        );
+      }
+      const result = await dispatchStudioNotification(env, {
+        event: 'booking_requested',
+        reference: 'Tattoo-TEST01',
+        toAdminEmail: targetEmail,
+        subject: 'RainSmiles Ink Test Email Notification',
+        summary: `This is a test booking notification to verify email delivery to ${targetEmail}.`,
+        trackingUrl: `${url.origin}/admin`,
+        payload: {
+          configuredRecipient: targetEmail,
+          sender:
+            env.RESEND_FROM_EMAIL?.trim() || 'RainSmiles Ink <notifications@rainsmilesink.co.za>',
+        },
+      });
+      if (!result.dispatched) {
+        return jsonResponse(
+          {
+            ok: false,
+            channel: result.channel,
+            recipient: targetEmail,
+            error: result.error || 'Email relay rejected the test message.',
+          },
+          502
+        );
+      }
+      return jsonResponse({ ok: true, channel: result.channel, recipient: targetEmail });
+    }
+
     // Admin CMS update (works via KV even before optional studio_cms table exists)
     if (pathname === '/api/admin/cms' && request.method === 'PUT') {
       try {
@@ -1306,10 +1968,7 @@ async function handleApi(
     }
 
     if (!hasSupabaseService(env)) {
-      return jsonResponse(
-        { error: 'Connect SUPABASE_URL and SUPABASE_SECRET_KEY (or legacy SUPABASE_SERVICE_ROLE_KEY) in Cloudflare secrets.' },
-        503
-      );
+      return jsonResponse({ error: missingSupabaseDiagnostic(env) }, 503);
     }
 
     // List paginated bookings
@@ -1668,11 +2327,159 @@ async function handleApi(
       return jsonResponse(updated);
     }
 
+    // Admin Disclosure Dispatch & Signed Copy Routes
+    const sendDiscMatch = pathname.match(/^\/api\/admin\/bookings\/([^/]+)\/disclosures$/);
+    if (sendDiscMatch && request.method === 'POST') {
+      const bookingId = sendDiscMatch[1]!;
+      const body = (await request.json().catch(() => ({}))) as {
+        title?: string;
+        instructions?: string;
+        useStudioConsentPdf?: boolean;
+        requiresBeforeSession?: boolean;
+        fileUrl?: string;
+        fileName?: string;
+      };
+      const bkRes = await fetch(
+        sbUrl(
+          env,
+          `/rest/v1/bookings?select=id,reference,client_email&id=eq.${encodeURIComponent(bookingId)}&limit=1`
+        ),
+        { headers: supabaseHeaders(env) }
+      );
+      const rows = bkRes.ok ? ((await bkRes.json()) as Array<Record<string, unknown>>) : [];
+      if (!rows[0]) return jsonResponse({ error: 'Booking not found.' }, 404);
+      const bk = rows[0];
+      const edgeCms = await fetchEdgeCms(env);
+      const safeFileUrl = body.fileUrl
+        ? String(body.fileUrl)
+        : body.useStudioConsentPdf
+        ? edgeCms.studioSettings.consentFormUrl
+        : '';
+      const safeFileName = body.fileName
+        ? String(body.fileName)
+        : body.useStudioConsentPdf
+        ? edgeCms.studioSettings.consentFormName || 'Consent-Form.pdf'
+        : '';
+      const now = new Date().toISOString();
+      const record: DisclosureFormRecord = {
+        id: crypto.randomUUID(),
+        bookingId: String(bk.id),
+        bookingReference: String(bk.reference),
+        clientId: null,
+        clientEmail: String(bk.client_email || '').toLowerCase(),
+        title: String(body.title || 'Tattoo Health & Consent Disclosure').slice(0, 120),
+        instructions: String(body.instructions || '').slice(0, 1500),
+        fileUrl: safeFileUrl,
+        fileName: safeFileName,
+        status: 'sent',
+        completionMethod: null,
+        sentAt: now,
+        sentBy: session.email,
+        acknowledgedAt: null,
+        signatureName: null,
+        attestedConsent: false,
+        requiresBeforeSession: body.requiresBeforeSession !== false,
+      };
+      const all = await readEdgeDisclosures(env);
+      all.unshift(record);
+      await persistEdgeDisclosures(env, all);
+      if (hasSupabaseService(env)) {
+        await fetch(sbUrl(env, '/rest/v1/disclosures'), {
+          method: 'POST',
+          headers: supabaseHeaders(env, { Prefer: 'return=minimal' }),
+          body: JSON.stringify({
+            id: record.id,
+            booking_id: record.bookingId,
+            booking_reference: record.bookingReference,
+            client_email: record.clientEmail,
+            title: record.title,
+            instructions: record.instructions,
+            file_url: record.fileUrl,
+            file_name: record.fileName,
+            status: 'sent',
+            sent_at: now,
+            sent_by: session.email,
+            requires_before_session: record.requiresBeforeSession,
+          }),
+        }).catch(() => {});
+      }
+      await dispatchStudioNotification(env, {
+        event: 'disclosure_sent',
+        reference: record.bookingReference,
+        toClientEmail: record.clientEmail,
+        subject: `Disclosure Form for Your Session — ${record.bookingReference}`,
+        summary: `RainSmiles Ink sent you "${record.title}". Sign digitally in your Client Account Files Vault or upload a signed copy.`,
+        trackingUrl: `${url.origin}/account`,
+      });
+      return jsonResponse(record, 201);
+    }
+
+    const adminDiscUploadMatch = pathname.match(/^\/api\/admin\/disclosures\/([^/]+)\/upload-signed$/);
+    if (adminDiscUploadMatch && request.method === 'POST') {
+      const discId = adminDiscUploadMatch[1]!;
+      const body = (await request.json().catch(() => ({}))) as {
+        signedDocument?: { name?: string; mimeType?: string; base64Data?: string };
+      };
+      if (!body.signedDocument?.base64Data) {
+        return jsonResponse({ error: 'Signed document file is required.' }, 400);
+      }
+      const all = await readEdgeDisclosures(env);
+      const idx = all.findIndex((d) => d.id === discId);
+      if (idx === -1) return jsonResponse({ error: 'Disclosure form not found.' }, 404);
+      const updated: DisclosureFormRecord = {
+        ...all[idx]!,
+        status: 'acknowledged',
+        completionMethod: 'printed_upload',
+        acknowledgedAt: new Date().toISOString(),
+        signedDocumentUrl: String(body.signedDocument.base64Data),
+      };
+      all[idx] = updated;
+      await persistEdgeDisclosures(env, all);
+      return jsonResponse(updated);
+    }
+
+    const delDiscMatch = pathname.match(/^\/api\/admin\/disclosures\/([^/]+)$/);
+    if (delDiscMatch && request.method === 'DELETE') {
+      const discId = delDiscMatch[1]!;
+      const all = await readEdgeDisclosures(env);
+      await persistEdgeDisclosures(
+        env,
+        all.filter((d) => d.id !== discId)
+      );
+      if (hasSupabaseService(env)) {
+        await fetch(sbUrl(env, `/rest/v1/disclosures?id=eq.${encodeURIComponent(discId)}`), {
+          method: 'DELETE',
+          headers: supabaseHeaders(env),
+        }).catch(() => {});
+      }
+      return jsonResponse({ ok: true });
+    }
+
+    const calMatch = pathname.match(/^\/api\/admin\/bookings\/([^/]+)\/calendar-event$/);
+    if (calMatch && request.method === 'POST') {
+      const id = calMatch[1]!;
+      const body = (await request.json().catch(() => ({}))) as { googleCalendarEventId?: string };
+      const eventId = String(body.googleCalendarEventId || '').trim().slice(0, 200);
+      if (!eventId) return jsonResponse({ error: 'Google Calendar event ID is required.' }, 400);
+      const bkRes = await fetch(
+        sbUrl(
+          env,
+          `/rest/v1/bookings?select=id,reference,artist_id,artist_name,style_id,style_name,slot_date,slot_time,slot_key,deposit_zar,client_name,client_email,client_phone,placement,story_notes,status,rejection_reason,pop_storage_path,pop_original_name,pop_mime_type,ref_storage_path,ref_original_name,ref_mime_type,created_at,updated_at,verified_at,verified_by&id=eq.${encodeURIComponent(
+            id
+          )}&limit=1`
+        ),
+        { headers: supabaseHeaders(env) }
+      );
+      const rows = bkRes.ok ? ((await bkRes.json()) as Array<Record<string, unknown>>) : [];
+      if (!rows[0]) return jsonResponse({ error: 'Booking not found.' }, 404);
+      return jsonResponse({ ...mapSupabaseBooking(rows[0]), googleCalendarEventId: eventId });
+    }
+
     // Booking Detail with Short-Lived Signed URLs
     const detailMatch = pathname.match(/^\/api\/admin\/bookings\/([^/]+)$/);
     if (detailMatch && request.method === 'GET') {
       const id = detailMatch[1]!;
-      const [bkRes, logRes] = await Promise.all([
+      const [bkRes, logRes, allDiscs] = await Promise.all([
         fetch(
           sbUrl(
             env,
@@ -1687,6 +2494,7 @@ async function handleApi(
           ),
           { headers: supabaseHeaders(env) }
         ),
+        readEdgeDisclosures(env),
       ]);
       const rows = bkRes.ok ? ((await bkRes.json()) as Array<Record<string, unknown>>) : [];
       if (!rows[0]) return jsonResponse({ error: 'Booking not found.' }, 404);
@@ -1698,11 +2506,17 @@ async function handleApi(
         ? await createSupabaseSignedUrl(env, 'booking-references', String(row.ref_storage_path))
         : null;
       const logs = logRes.ok ? ((await logRes.json()) as Array<Record<string, unknown>>) : [];
+      const mapped = mapSupabaseBooking(row);
+      const disclosures = allDiscs.filter(
+        (d) => d.bookingId === mapped.id || d.bookingReference === mapped.reference
+      );
 
       return jsonResponse({
-        ...mapSupabaseBooking(row),
+        ...mapped,
         proofSignedUrl,
         referenceSignedUrl,
+        finalReceiptSignedUrl: null,
+        disclosures,
         auditLogs: logs.map(mapSupabaseAudit),
       });
     }

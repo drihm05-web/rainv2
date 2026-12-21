@@ -30,6 +30,7 @@ import {
   logoutAdmin,
   saveAdminNotificationEmail,
   sendAdminDisclosureForm,
+  sendAdminTestEmail,
   unblockStudioSlot,
   uploadAdminSignedDisclosure,
   verifyBookingDecision,
@@ -154,6 +155,7 @@ export function AdminPortalPage() {
   const [notifRelayConfigured, setNotifRelayConfigured] = useState(false);
   const [notifRelayProvider, setNotifRelayProvider] = useState<'webhook' | 'resend' | 'in_app_only'>('in_app_only');
   const [notifSaving, setNotifSaving] = useState(false);
+  const [notifTesting, setNotifTesting] = useState(false);
 
   // Disclosure form composer state
   const [disclosureTitle, setDisclosureTitle] = useState('Studio Tattoo Consent & Disclosure Form');
@@ -213,12 +215,16 @@ export function AdminPortalPage() {
         if (prev && res.items.some((i) => i.id === prev)) return prev;
         return res.items[0]?.id ?? null;
       });
-    } catch {
-      setActionError('Unable to load bookings queue.');
+    } catch (err) {
+      if (err instanceof Error && err.message === 'Authentication required.') {
+        navigate('/admin/login', { replace: true });
+        return;
+      }
+      setActionError(err instanceof Error ? err.message : 'Unable to load bookings queue.');
     } finally {
       setQueueLoading(false);
     }
-  }, [authReady, statusFilter, debouncedSearch, page, tab]);
+  }, [authReady, statusFilter, debouncedSearch, page, tab, navigate]);
 
   useEffect(() => {
     loadBookings();
@@ -278,8 +284,14 @@ export function AdminPortalPage() {
         setNotifRelayConfigured(res.emailRelayConfigured);
         setNotifRelayProvider(res.relayProvider);
       })
-      .catch(() => {});
-  }, [authReady]);
+      .catch((err) => {
+        if (err instanceof Error && err.message === 'Authentication required.') {
+          navigate('/admin/login', { replace: true });
+          return;
+        }
+        setActionError((prev) => prev || (err instanceof Error ? err.message : 'Unable to load notification settings.'));
+      });
+  }, [authReady, navigate]);
 
   useEffect(() => {
     loadAuxiliary();
@@ -436,9 +448,31 @@ export function AdminPortalPage() {
       setNotifRelayConfigured(res.emailRelayConfigured);
       setFeedback(`Saved admin notification email: ${res.adminNotificationEmail}`);
     } catch (err) {
+      if (err instanceof Error && err.message === 'Authentication required.') {
+        navigate('/admin/login', { replace: true });
+        return;
+      }
       setActionError(err instanceof Error ? err.message : 'Could not save notification email.');
     } finally {
       setNotifSaving(false);
+    }
+  };
+
+  const handleSendTestEmail = async () => {
+    setActionError(null);
+    setFeedback(null);
+    setNotifTesting(true);
+    try {
+      const res = await sendAdminTestEmail();
+      setFeedback(`Test email dispatched via ${res.channel} to ${res.recipient}. Check your inbox/spam.`);
+    } catch (err) {
+      if (err instanceof Error && err.message === 'Authentication required.') {
+        navigate('/admin/login', { replace: true });
+        return;
+      }
+      setActionError(err instanceof Error ? err.message : 'Test email failed.');
+    } finally {
+      setNotifTesting(false);
     }
   };
 
@@ -698,6 +732,14 @@ export function AdminPortalPage() {
                 className="rounded-sm border border-[#D4A857] bg-[#D4A857]/15 px-3.5 py-1.5 text-xs font-semibold text-[#EED084] hover:bg-[#D4A857]/25 disabled:opacity-50"
               >
                 {notifSaving ? 'Saving…' : 'Save Email'}
+              </button>
+              <button
+                type="button"
+                disabled={notifTesting}
+                onClick={handleSendTestEmail}
+                className="rounded-sm border border-[#D4A857]/40 px-3 py-1.5 text-xs text-[#F6EFE0] hover:border-[#EED084] disabled:opacity-50"
+              >
+                {notifTesting ? 'Sending…' : 'Send Test Email'}
               </button>
             </div>
           </form>

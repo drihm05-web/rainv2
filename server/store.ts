@@ -216,11 +216,31 @@ export function verifyPassword(password: string, storedHash: string): boolean {
   return crypto.timingSafeEqual(derived, storedBuf);
 }
 
-// Ephemeral session secret fallback (never hardcoded)
-const SESSION_SECRET =
-  process.env.SESSION_SECRET && process.env.SESSION_SECRET.trim().length >= 16
-    ? process.env.SESSION_SECRET.trim()
-    : crypto.randomBytes(32).toString('hex');
+// Persisted random fallback when SESSION_SECRET env var is unset (prevents logouts on dev server restart)
+function resolveSessionSecret(): string {
+  if (process.env.SESSION_SECRET && process.env.SESSION_SECRET.trim().length >= 16) {
+    return process.env.SESSION_SECRET.trim();
+  }
+  ensureDirs();
+  const secretFile = path.join(DATA_DIR, '.session-secret');
+  try {
+    if (fs.existsSync(secretFile)) {
+      const existing = fs.readFileSync(secretFile, 'utf8').trim();
+      if (existing.length >= 32) return existing;
+    }
+  } catch {
+    // fall through to regenerate
+  }
+  const generated = crypto.randomBytes(32).toString('hex');
+  try {
+    fs.writeFileSync(secretFile, generated, { mode: 0o600 });
+  } catch {
+    // keep in memory if disk write fails
+  }
+  return generated;
+}
+
+const SESSION_SECRET = resolveSessionSecret();
 
 export interface SessionPayload {
   email: string;

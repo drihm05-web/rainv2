@@ -492,3 +492,18 @@ export async function saveAdminNotificationEmail(
   return readJson(res);
 }
 
+export async function sendAdminTestEmail(): Promise<{
+  ok: boolean;
+  channel: string;
+  recipient: string;
+  error?: string;
+}> {
+  const res = await fetch('/api/admin/settings/test-email', {
+    method: 'POST',
+    headers: MUTATION_HEADERS,
+    credentials: 'same-origin',
+    body: JSON.stringify({}),
+  });
+  return readJson(res);
+}
+

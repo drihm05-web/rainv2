@@ -204,12 +204,17 @@ export async function dispatchStudioNotification(
       if (res.ok) {
         return { dispatched: true, channel: 'resend' };
       }
-      return { dispatched: false, channel: 'resend', error: `Resend HTTP ${res.status}` };
+      const errBody = (await res.json().catch(() => null)) as { message?: string; name?: string } | null;
+      const errMsg = errBody?.message ? `Resend HTTP ${res.status}: ${errBody.message}` : `Resend HTTP ${res.status}`;
+      console.warn('[notifications] Resend rejected email:', errMsg);
+      return { dispatched: false, channel: 'resend', error: errMsg };
     } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Resend failed';
+      console.warn('[notifications] Resend request error:', msg);
       return {
         dispatched: false,
         channel: 'resend',
-        error: err instanceof Error ? err.message : 'Resend failed',
+        error: msg,
       };
     }
   }
