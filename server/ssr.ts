@@ -1,4 +1,4 @@
-import { BUSINESS_CONFIG } from '../src/config/business.ts';
+import { BUSINESS_CONFIG, STUDIO_ASSETS, resolveFastImageSrc } from '../src/config/business.ts';
 import type { CmsContent } from '../src/types/cms.ts';
 import type { GoogleBusinessProfileData } from '../src/types/studio.ts';
 
@@ -275,9 +275,13 @@ export function getRouteMeta(pathname: string, cms?: CmsContent | null): RouteMe
       const heroImageRaw =
         cms?.home?.heroMediaType === 'video'
           ? cms?.home?.heroPosterUrl
-          : cms?.home?.heroBackgroundUrl;
-      const heroBgHtml = isSafeAssetSrc(heroImageRaw)
-        ? `<img src="${escapeHtml(heroImageRaw.trim())}" alt="RainSmiles tattooing a custom piece inside the private studio in Midrand" width="1600" height="900" loading="eager" decoding="async" referrerpolicy="no-referrer" class="rsi-ssr-hero-bg" />`
+          : cms?.home?.heroBackgroundUrl || STUDIO_ASSETS.heroSession;
+      const heroImageResolved = resolveFastImageSrc(heroImageRaw);
+      const isDefaultHero = heroImageResolved === STUDIO_ASSETS.heroSession;
+      const heroBgHtml = isSafeAssetSrc(heroImageResolved)
+        ? isDefaultHero
+          ? `<picture><source srcset="${STUDIO_ASSETS.heroSessionMobile} 768w, ${STUDIO_ASSETS.heroSession} 1376w" sizes="100vw" type="image/webp" /><img src="${STUDIO_ASSETS.heroSession}" alt="RainSmiles tattooing a custom piece inside the private studio in Midrand" width="1376" height="768" loading="eager" decoding="async" fetchpriority="high" referrerpolicy="no-referrer" class="rsi-ssr-hero-bg" /></picture>`
+          : `<img src="${escapeHtml(heroImageResolved)}" alt="RainSmiles tattooing a custom piece inside the private studio in Midrand" width="1376" height="768" loading="eager" decoding="async" fetchpriority="high" referrerpolicy="no-referrer" class="rsi-ssr-hero-bg" />`
         : '';
       const heroSubtitle =
         cms?.home?.heroSubtitle ||
@@ -653,6 +657,18 @@ export function injectSsrHtml(
   const modifiedIso = getModifiedIso(cms);
   const jsonLd = buildJsonLd(meta, origin, profile, cms);
   const isHome = meta.canonicalPath === '/';
+  let heroPreloadTag = '';
+  if (isHome) {
+    const heroCandidate = resolveFastImageSrc(
+      (cms?.home?.heroMediaType === 'video' ? cms?.home?.heroPosterUrl : cms?.home?.heroBackgroundUrl) ||
+        STUDIO_ASSETS.heroSession
+    );
+    if (heroCandidate === STUDIO_ASSETS.heroSession) {
+      heroPreloadTag = `<link rel="preload" as="image" imagesrcset="${STUDIO_ASSETS.heroSessionMobile} 768w, ${STUDIO_ASSETS.heroSession} 1376w" imagesizes="100vw" fetchpriority="high" />`;
+    } else if (isSafeAssetSrc(heroCandidate)) {
+      heroPreloadTag = `<link rel="preload" as="image" href="${escapeHtml(heroCandidate)}" fetchpriority="high" />`;
+    }
+  }
   const mainInner = isHome
     ? meta.bodyHtml
     : `<div class="rsi-ssr-section">${meta.bodyHtml}</div>`;
@@ -663,6 +679,10 @@ export function injectSsrHtml(
       : '';
 
   return template
+    .replace(
+      /<!--SSR_HERO_PRELOAD-->[\s\S]*?<!--\/SSR_HERO_PRELOAD-->/,
+      () => heroPreloadTag
+    )
     .replace(
       /<!--SSR_TITLE-->[\s\S]*?<!--\/SSR_TITLE-->/,
       () => escapeHtml(meta.title)

@@ -213,19 +213,20 @@ export function HeroLogoTattooIntro() {
                 alt={`${BUSINESS_CONFIG.brandName} emblem`}
                 width={544}
                 height={393}
+                decoding="async"
                 className="h-full w-full object-contain object-left"
               />
             </picture>
           </div>
 
-          {/* Single metallic gold shimmer sweep clipped strictly to the PNG alpha channel */}
+          {/* Single metallic gold shimmer sweep clipped strictly to the WebP alpha channel */}
           {!reducedMotion && phase === 'playing' && (
             <div
               aria-hidden="true"
               className="pointer-events-none absolute inset-0 overflow-hidden"
               style={{
-                maskImage: 'url(/assets/rainsmiles-flower-icon.png)',
-                WebkitMaskImage: 'url(/assets/rainsmiles-flower-icon.png)',
+                maskImage: 'url(/assets/rainsmiles-flower-icon-272.webp)',
+                WebkitMaskImage: 'url(/assets/rainsmiles-flower-icon-272.webp)',
                 maskSize: 'contain',
                 WebkitMaskSize: 'contain',
                 maskRepeat: 'no-repeat',

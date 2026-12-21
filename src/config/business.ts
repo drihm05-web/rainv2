@@ -4,13 +4,32 @@
  */
 
 export const STUDIO_ASSETS = {
-  emblem: '/src/assets/images/rainsmiles_emblem_1797798641879.jpg',
-  heroSession: '/src/assets/images/hero_studio_session_1797798640936.jpg',
-  finelineFlorals: '/src/assets/images/portfolio_fineline_florals_1797798642953.jpg',
-  mandalaGeometry: '/src/assets/images/portfolio_mandala_geometry_1797798641851.jpg',
-  ornamentalBackwork: '/src/assets/images/portfolio_ornamental_backwork_1797798642596.jpg',
-  geometricAbstract: '/src/assets/images/portfolio_geometric_abstract_1797798642289.jpg',
+  emblem: '/assets/rainsmiles-emblem-96.webp',
+  emblemLarge: '/assets/rainsmiles-emblem-416.webp',
+  heroSession: '/assets/hero-studio-session.webp',
+  heroSessionMobile: '/assets/hero-studio-session-768.webp',
+  finelineFlorals: '/assets/portfolio-fineline-florals.webp',
+  mandalaGeometry: '/assets/portfolio-mandala-geometry.webp',
+  ornamentalBackwork: '/assets/portfolio-ornamental-backwork.webp',
+  geometricAbstract: '/assets/portfolio-geometric-abstract.webp',
 } as const;
+
+const LEGACY_ASSET_MAP: Record<string, string> = {
+  '/src/assets/images/rainsmiles_emblem_1797798641879.jpg': STUDIO_ASSETS.emblemLarge,
+  '/src/assets/images/hero_studio_session_1797798640936.jpg': STUDIO_ASSETS.heroSession,
+  '/src/assets/images/portfolio_fineline_florals_1797798642953.jpg': STUDIO_ASSETS.finelineFlorals,
+  '/src/assets/images/portfolio_mandala_geometry_1797798641851.jpg': STUDIO_ASSETS.mandalaGeometry,
+  '/src/assets/images/portfolio_ornamental_backwork_1797798642596.jpg':
+    STUDIO_ASSETS.ornamentalBackwork,
+  '/src/assets/images/portfolio_geometric_abstract_1797798642289.jpg':
+    STUDIO_ASSETS.geometricAbstract,
+};
+
+export function resolveFastImageSrc(url?: string | null): string {
+  if (!url) return '';
+  const trimmed = url.trim();
+  return LEGACY_ASSET_MAP[trimmed] || trimmed;
+}
 
 export const BUSINESS_CONFIG = {
   legalName: 'RainSmiles Ink (Pty) Ltd',

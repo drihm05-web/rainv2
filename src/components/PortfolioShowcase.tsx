@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { X } from 'lucide-react';
+import { resolveFastImageSrc } from '../config/business.ts';
 import { useCms } from '../context/CmsContext.tsx';
 import type { PortfolioEntry } from '../types/cms.ts';
 
@@ -81,11 +82,12 @@ export function PortfolioShowcase({ onBookStyle }: { onBookStyle?: () => void })
               >
                 {item.imageUrl && !imgErrors[item.id] ? (
                   <img
-                    src={item.imageUrl}
+                    src={resolveFastImageSrc(item.imageUrl)}
                     alt={item.alt}
                     width={600}
                     height={800}
                     loading="lazy"
+                    decoding="async"
                     referrerPolicy="no-referrer"
                     onError={() => setImgErrors((p) => ({ ...p, [item.id]: true }))}
                     className="h-full w-full object-cover transition-transform duration-500 ease-out group-hover:scale-[1.03]"
@@ -135,8 +137,9 @@ export function PortfolioShowcase({ onBookStyle }: { onBookStyle?: () => void })
             <div className="bg-[#06142B] md:col-span-7">
               {selected.imageUrl ? (
                 <img
-                  src={selected.imageUrl}
+                  src={resolveFastImageSrc(selected.imageUrl)}
                   alt={selected.alt}
+                  decoding="async"
                   referrerPolicy="no-referrer"
                   className="h-full max-h-[70vh] w-full object-cover"
                 />

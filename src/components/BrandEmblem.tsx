@@ -32,11 +32,13 @@ export function BrandEmblem({ size = 'lg', className = '' }: BrandEmblemProps) {
       className={`relative overflow-hidden rounded-full ring-1 ring-[#D4A857]/35 shadow-[0_18px_48px_rgba(0,0,0,0.55)] ${dims} ${className}`}
     >
       <img
-        src={STUDIO_ASSETS.emblem}
+        src={STUDIO_ASSETS.emblemLarge}
+        srcSet={`${STUDIO_ASSETS.emblem} 96w, ${STUDIO_ASSETS.emblemLarge} 416w`}
+        sizes="(max-width: 640px) 144px, 208px"
         alt={`${BUSINESS_CONFIG.brandName} embossed gold smiley-flower crest emblem`}
-        width={400}
-        height={400}
-        referrerPolicy="no-referrer"
+        width={416}
+        height={416}
+        decoding="async"
         onError={() => setFailed(true)}
         className="h-full w-full object-cover"
       />

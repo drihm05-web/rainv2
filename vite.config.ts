@@ -33,6 +33,10 @@ export default defineConfig(() => {
     optimizeDeps: {
       include: ['react', 'react-dom', 'react-dom/client', 'lucide-react'],
     },
+    build: {
+      minify: true,
+      cssMinify: true,
+    },
     resolve: {
       dedupe: ['react', 'react-dom'],
       alias: {

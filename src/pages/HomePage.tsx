@@ -1,5 +1,5 @@
 import { ArrowRight, CalendarCheck, ShieldCheck, Star } from 'lucide-react';
-import { BUSINESS_CONFIG } from '../config/business.ts';
+import { BUSINESS_CONFIG, STUDIO_ASSETS, resolveFastImageSrc } from '../config/business.ts';
 import { useCms } from '../context/CmsContext.tsx';
 import type { GoogleBusinessProfileData } from '../types/studio.ts';
 import { Link } from '../lib/router.tsx';
@@ -38,38 +38,53 @@ export function HomePage({ profile, profileLoading, onOpenBooking }: HomePagePro
       {/* FULL-BLEED STUDIO HERO (admin-editable background, responsive framing & layered scrim) */}
       <section className="relative overflow-hidden border-b border-[#D4A857]/20 bg-[#06142B]">
         <div className="absolute inset-0">
-          {cms.home.heroBackgroundUrl ? (
-            cms.home.heroMediaType === 'video' ? (
-              <video
-                key={cms.home.heroBackgroundUrl}
-                poster={cms.home.heroPosterUrl || undefined}
-                autoPlay
-                loop
-                muted
-                playsInline
-                preload="metadata"
-                className="h-full w-full object-cover object-[70%_25%] opacity-100 sm:object-[68%_28%] lg:object-[78%_30%]"
-              >
-                <source src={cms.home.heroBackgroundUrl} />
-              </video>
-            ) : (
+          {(() => {
+            const heroUrl = resolveFastImageSrc(cms.home.heroBackgroundUrl);
+            if (!heroUrl) return null;
+            if (cms.home.heroMediaType === 'video') {
+              return (
+                <video
+                  key={heroUrl}
+                  poster={resolveFastImageSrc(cms.home.heroPosterUrl) || undefined}
+                  autoPlay
+                  loop
+                  muted
+                  playsInline
+                  preload="metadata"
+                  className="h-full w-full object-cover object-[70%_25%] opacity-100 sm:object-[68%_28%] lg:object-[78%_30%]"
+                >
+                  <source src={heroUrl} />
+                </video>
+              );
+            }
+            const isDefaultHero = heroUrl === STUDIO_ASSETS.heroSession;
+            return (
               <picture className="block h-full w-full">
-                {cms.home.heroBackgroundUrl.toLowerCase().endsWith('.webp') && (
-                  <source srcSet={cms.home.heroBackgroundUrl} type="image/webp" />
+                {isDefaultHero ? (
+                  <source
+                    srcSet={`${STUDIO_ASSETS.heroSessionMobile} 768w, ${STUDIO_ASSETS.heroSession} 1376w`}
+                    sizes="100vw"
+                    type="image/webp"
+                  />
+                ) : (
+                  heroUrl.toLowerCase().endsWith('.webp') && (
+                    <source srcSet={heroUrl} type="image/webp" />
+                  )
                 )}
                 <img
-                  src={cms.home.heroBackgroundUrl}
+                  src={heroUrl}
                   alt="RainSmiles tattooing a custom piece inside the private studio in Midrand"
-                  width={1600}
-                  height={900}
+                  width={1376}
+                  height={768}
                   loading="eager"
                   decoding="async"
+                  fetchPriority="high"
                   referrerPolicy="no-referrer"
                   className="h-full w-full object-cover object-[70%_22%] opacity-100 sm:object-[68%_24%] lg:object-[78%_28%]"
                 />
               </picture>
-            )
-          ) : null}
+            );
+          })()}
           <div aria-hidden="true" className="hero-scrim-layered absolute inset-0" />
           <div aria-hidden="true" className="hero-warm-rim absolute inset-0" />
         </div>

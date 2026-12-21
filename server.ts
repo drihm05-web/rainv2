@@ -3000,7 +3000,17 @@ async function startServer(): Promise<void> {
     });
   } else {
     const distDir = path.resolve(process.cwd(), 'dist');
-    app.use(express.static(distDir, { index: false }));
+    app.use(
+      express.static(distDir, {
+        index: false,
+        maxAge: '30d',
+        setHeaders: (res, filePath) => {
+          if (/[\\/]assets[\\/].+\.(js|mjs|css)$/i.test(filePath)) {
+            res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+          }
+        },
+      })
+    );
     app.use('*', async (req, res) => {
       if (req.originalUrl.startsWith('/api/')) {
         res.status(404).json({ error: 'Not found' });

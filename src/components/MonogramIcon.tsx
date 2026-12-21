@@ -9,9 +9,9 @@ export function MonogramIcon({ className = 'h-8 w-8' }: { className?: string }) 
     <img
       src={STUDIO_ASSETS.emblem}
       alt={`${BUSINESS_CONFIG.brandName} logo`}
-      width={64}
-      height={64}
-      referrerPolicy="no-referrer"
+      width={44}
+      height={44}
+      decoding="async"
       className={`rounded-full object-cover ring-1 ring-[#D4A857]/40 ${className}`}
     />
   );

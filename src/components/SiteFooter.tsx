@@ -1,3 +1,4 @@
+import { useEffect, useRef, useState } from 'react';
 import { ExternalLink, MapPin } from 'lucide-react';
 import { BUSINESS_CONFIG } from '../config/business.ts';
 import { useCms } from '../context/CmsContext.tsx';
@@ -10,6 +11,28 @@ export function SiteFooter({ mapsUrl }: { mapsUrl?: string }) {
   const targetMapUrl = mapsUrl || BUSINESS_CONFIG.address.googleMapsSearchUrl;
   const embedMapUrl =
     'https://maps.google.com/maps?q=22+Century+Boulevard,+Riversands,+Midrand,+2191,+South+Africa&t=&z=14&ie=UTF8&iwloc=&output=embed';
+  const mapContainerRef = useRef<HTMLDivElement | null>(null);
+  const [mountMap, setMountMap] = useState(false);
+
+  useEffect(() => {
+    const el = mapContainerRef.current;
+    if (!el || mountMap) return;
+    if (typeof IntersectionObserver === 'undefined') {
+      setMountMap(true);
+      return;
+    }
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries[0]?.isIntersecting) {
+          setMountMap(true);
+          observer.disconnect();
+        }
+      },
+      { rootMargin: '450px 0px' }
+    );
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [mountMap]);
 
   return (
     <footer className="border-t border-[#D4A857]/20 bg-[#051024] text-[#C7B897]">
@@ -84,8 +107,8 @@ export function SiteFooter({ mapsUrl }: { mapsUrl?: string }) {
           </div>
         </div>
 
-        {/* Clickable Google Map Location Block */}
-        <div className="mt-10 overflow-hidden border border-[#D4A857]/25 bg-[#0B1F3D]/60">
+        {/* Clickable Google Map Location Block (mounts embed iframe lazily near viewport) */}
+        <div ref={mapContainerRef} className="mt-10 overflow-hidden border border-[#D4A857]/25 bg-[#0B1F3D]/60">
           <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#D4A857]/15 px-4 py-2.5 text-xs">
             <span className="inline-flex items-center gap-2 text-[#F6EFE0]">
               <MapPin className="h-3.5 w-3.5 text-[#D4A857]" aria-hidden="true" />
@@ -106,15 +129,21 @@ export function SiteFooter({ mapsUrl }: { mapsUrl?: string }) {
             target="_blank"
             rel="noopener noreferrer"
             aria-label="Open RainSmiles Ink (Pty) Ltd location on Google Maps"
-            className="group relative block h-48 w-full overflow-hidden"
+            className="group relative block h-48 w-full overflow-hidden bg-[#06142B]"
           >
-            <iframe
-              title="RainSmiles Ink Studio Location Map"
-              src={embedMapUrl}
-              loading="lazy"
-              referrerPolicy="no-referrer-when-downgrade"
-              className="pointer-events-none h-full w-full border-0 opacity-85 grayscale-[25%] contrast-[1.05] transition-opacity group-hover:opacity-100"
-            />
+            {mountMap ? (
+              <iframe
+                title="RainSmiles Ink Studio Location Map"
+                src={embedMapUrl}
+                loading="lazy"
+                referrerPolicy="no-referrer-when-downgrade"
+                className="pointer-events-none h-full w-full border-0 opacity-85 grayscale-[25%] contrast-[1.05] transition-opacity group-hover:opacity-100"
+              />
+            ) : (
+              <div className="flex h-full w-full items-center justify-center text-xs text-[#C7B897]/80">
+                22 Century Boulevard, Riversands, Midrand · Click to open map
+              </div>
+            )}
             <div className="absolute inset-0 bg-gradient-to-t from-[#06142B]/50 via-transparent to-transparent" />
           </a>
         </div>

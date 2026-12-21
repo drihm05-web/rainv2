@@ -1661,9 +1661,23 @@ async function handleEdgeRequestInner(
     return handleApi(request, url, pathname, env);
   }
 
-  // 3. Static JS/CSS/Image Assets straight from Cloudflare Assets
+  // 3. Static JS/CSS/Image Assets straight from Cloudflare Assets with efficient cache lifetimes
   if (isStaticAssetPath(pathname) && env.ASSETS) {
-    return env.ASSETS.fetch(request);
+    const assetRes = await env.ASSETS.fetch(request);
+    if (!assetRes.ok) return assetRes;
+    const isImmutableViteBundle = /^\/assets\/.+\.(js|mjs|css)$/i.test(pathname);
+    const headers = new Headers(assetRes.headers);
+    headers.set(
+      'Cache-Control',
+      isImmutableViteBundle
+        ? 'public, max-age=31536000, immutable'
+        : 'public, max-age=2592000, stale-while-revalidate=86400'
+    );
+    return new Response(assetRes.body, {
+      status: assetRes.status,
+      statusText: assetRes.statusText,
+      headers,
+    });
   }
 
   // 4. Clean Markdown Content Negotiation for AI Agents (Accept: text/markdown)
