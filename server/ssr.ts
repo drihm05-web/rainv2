@@ -326,6 +326,15 @@ export function buildJsonLd(
   return scripts.join('\n    ');
 }
 
+function serializeJsonForScript(value: unknown): string {
+  return JSON.stringify(value)
+    .replace(/</g, '\\u003c')
+    .replace(/>/g, '\\u003e')
+    .replace(/&/g, '\\u0026')
+    .replace(/\u2028/g, '\\u2028')
+    .replace(/\u2029/g, '\\u2029');
+}
+
 export function injectSsrHtml(
   template: string,
   pathname: string,
@@ -337,6 +346,10 @@ export function injectSsrHtml(
   const canonicalUrl = `${baseUrl.replace(/\/+$/, '')}${meta.canonicalPath}`;
   const jsonLd = buildJsonLd(meta, baseUrl.replace(/\/+$/, ''), profile, cms);
   const bodyContent = `${buildNavHtml()}<main>${meta.bodyHtml}</main>${buildFooterHtml()}`;
+  const cmsScriptTag =
+    cms && typeof cms === 'object'
+      ? `<script id="__rsi_cms_data__" type="application/json">${serializeJsonForScript(cms)}</script>`
+      : '';
 
   return template
     .replace(
@@ -382,6 +395,10 @@ export function injectSsrHtml(
     .replace(
       /<!--SSR_BODY-->[\s\S]*?<!--\/SSR_BODY-->/,
       bodyContent
+    )
+    .replace(
+      /<!--SSR_CMS_SCRIPT-->[\s\S]*?<!--\/SSR_CMS_SCRIPT-->/,
+      () => cmsScriptTag
     );
 }
 

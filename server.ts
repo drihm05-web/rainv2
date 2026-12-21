@@ -2762,7 +2762,15 @@ async function startServer(): Promise<void> {
         const profile = await fetchGoogleProfileData(false);
         const cms = loadStore().cms;
         const html = injectSsrHtml(transformed, pathname, getBaseUrl(req), profile, cms);
-        res.status(200).set({ 'Content-Type': 'text/html; charset=utf-8' }).end(html);
+        res
+          .status(200)
+          .set({
+            'Content-Type': 'text/html; charset=utf-8',
+            'Cache-Control': pathname.startsWith('/admin')
+              ? 'no-store'
+              : 'public, max-age=0, must-revalidate',
+          })
+          .end(html);
       } catch (err) {
         vite.ssrFixStacktrace(err as Error);
         next(err);
@@ -2781,7 +2789,15 @@ async function startServer(): Promise<void> {
       const profile = await fetchGoogleProfileData(false);
       const cms = loadStore().cms;
       const html = injectSsrHtml(template, pathname, getBaseUrl(req), profile, cms);
-      res.status(200).set({ 'Content-Type': 'text/html; charset=utf-8' }).end(html);
+      res
+        .status(200)
+        .set({
+          'Content-Type': 'text/html; charset=utf-8',
+          'Cache-Control': pathname.startsWith('/admin')
+            ? 'no-store'
+            : 'public, max-age=0, must-revalidate',
+        })
+        .end(html);
     });
   }
 

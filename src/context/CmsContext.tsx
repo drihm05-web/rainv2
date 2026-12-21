@@ -23,13 +23,29 @@ const CmsContext = createContext<CmsContextValue>({
   refreshCms: async () => {},
 });
 
+function readInjectedCms(): CmsContent | null {
+  if (typeof document === 'undefined') return null;
+  try {
+    const el = document.getElementById('__rsi_cms_data__');
+    if (!el?.textContent) return null;
+    const parsed = JSON.parse(el.textContent) as CmsContent;
+    if (parsed && typeof parsed === 'object' && parsed.home && Array.isArray(parsed.portfolioItems)) {
+      return parsed;
+    }
+  } catch {
+    // Ignore malformed server payload and fall back to fetch/default
+  }
+  return null;
+}
+
 /**
- * Single batched fetch of public CMS content (cached at edge/CDN).
- * Zero client polling — revalidates only when an admin explicitly saves changes.
+ * Hydrates synchronously from the server-injected live CMS snapshot so admin-updated
+ * hero images, portraits, and galleries appear on the very first paint with zero flash
+ * of default placeholder assets. Quietly revalidates via /api/cms (no-store).
  */
 export function CmsProvider({ children }: { children: ReactNode }) {
-  const [cms, setCms] = useState<CmsContent>(DEFAULT_CMS_CONTENT);
-  const [loading, setLoading] = useState(true);
+  const [cms, setCms] = useState<CmsContent>(() => readInjectedCms() || DEFAULT_CMS_CONTENT);
+  const [loading, setLoading] = useState<boolean>(() => readInjectedCms() === null);
 
   const refreshCms = useCallback(async () => {
     try {
@@ -43,7 +59,7 @@ export function CmsProvider({ children }: { children: ReactNode }) {
         setCms(data);
       }
     } catch {
-      // Keep default canonical CMS content cleanly
+      // Keep current CMS content cleanly
     } finally {
       setLoading(false);
     }
