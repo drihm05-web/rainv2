@@ -1966,9 +1966,6 @@ function parseDataUri(dataUri?: string | null): { mime: string; bytes: Uint8Arra
   if (commaIdx === -1) return null;
   const meta = dataUri.slice(5, commaIdx);
   let mime = meta.split(';')[0] || 'application/octet-stream';
-  if (mime.startsWith('image/') && mime !== 'image/webp' && mime !== 'image/svg+xml') {
-    mime = 'image/webp';
-  }
   const isBase64 = meta.includes(';base64');
   const rawData = dataUri.slice(commaIdx + 1);
   if (isBase64) {
