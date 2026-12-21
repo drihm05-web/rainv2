@@ -14,10 +14,6 @@ import { ToastProvider } from './components/StatusToast.tsx';
 import { WhatsAppButton } from './components/WhatsAppButton.tsx';
 import { HomePage } from './pages/HomePage.tsx';
 
-const TattooCursor = lazy(() =>
-  import('./components/TattooCursor.tsx').then((m) => ({ default: m.TattooCursor }))
-);
-
 // Code-split BookingModal (only downloaded when a user clicks Book / Request Quote)
 const BookingModal = lazy(() =>
   import('./components/BookingModal.tsx').then((m) => ({ default: m.BookingModal }))
@@ -71,16 +67,7 @@ function AppShell() {
   const footerSentinelRef = useRef<HTMLDivElement | null>(null);
 
   const isAdminRoute = pathname.startsWith('/admin');
-  const [hasFinePointer, setHasFinePointer] = useState(false);
 
-  useEffect(() => {
-    if (typeof window === 'undefined' || !window.matchMedia) return;
-    const mq = window.matchMedia('(hover: hover) and (pointer: fine)');
-    setHasFinePointer(mq.matches);
-    const onChange = () => setHasFinePointer(mq.matches);
-    mq.addEventListener?.('change', onChange);
-    return () => mq.removeEventListener?.('change', onChange);
-  }, []);
 
   useEffect(() => {
     const el = footerSentinelRef.current;
@@ -199,11 +186,6 @@ function AppShell() {
 
   return (
     <div className="flex min-h-[100svh] flex-col bg-[#06142B] text-[#F6EFE0]">
-      {hasFinePointer && (
-        <Suspense fallback={null}>
-          <TattooCursor />
-        </Suspense>
-      )}
       {!isAdminRoute && <SiteHeader onOpenBooking={openBooking} />}
 
       <main className="flex-1 pb-[calc(6.5rem+env(safe-area-inset-bottom,0px))] sm:pb-20">
