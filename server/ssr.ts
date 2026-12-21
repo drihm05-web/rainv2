@@ -10,6 +10,201 @@ interface RouteMeta {
   heading: string;
   bodyHtml: string;
   faqJsonLd?: boolean;
+  isNotFound?: boolean;
+}
+
+const STUDIO_PUBLISHED_ISO = '2025-01-15T00:00:00.000Z';
+const STUDIO_DEFAULT_MODIFIED_ISO = '2026-12-21T00:00:00.000Z';
+
+function getModifiedIso(cms?: CmsContent | null): string {
+  const raw = cms?.updatedAt;
+  if (raw) {
+    const parsed = Date.parse(raw);
+    if (!Number.isNaN(parsed)) {
+      return new Date(parsed).toISOString();
+    }
+  }
+  return STUDIO_DEFAULT_MODIFIED_ISO;
+}
+
+export function getSecurityHeaders(opts?: {
+  hostHeader?: string | null;
+  forwardedHostHeader?: string | null;
+}): Record<string, string> {
+  const rawHost = (opts?.forwardedHostHeader || opts?.hostHeader || '')
+    .split(',')[0]
+    ?.trim()
+    .toLowerCase();
+  const hostname = rawHost.split(':')[0] || rawHost;
+  const isLocalOrAiStudioPreview =
+    !hostname ||
+    hostname === 'localhost' ||
+    hostname === '127.0.0.1' ||
+    hostname.endsWith('.run.app') ||
+    hostname.endsWith('.local');
+
+  const headers: Record<string, string> = {
+    'X-Content-Type-Options': 'nosniff',
+    'Referrer-Policy': 'strict-origin-when-cross-origin',
+  };
+
+  if (isLocalOrAiStudioPreview) {
+    headers['Content-Security-Policy'] =
+      "frame-ancestors 'self' https://aistudio.google.com https://*.googleusercontent.com";
+  } else {
+    headers['Strict-Transport-Security'] = 'max-age=31536000; includeSubDomains';
+    headers['X-Frame-Options'] = 'SAMEORIGIN';
+    headers['Content-Security-Policy'] = "frame-ancestors 'self'";
+  }
+
+  return headers;
+}
+
+export interface CanonicalOriginContext {
+  rawUrl: string;
+  hostHeader?: string | null;
+  forwardedHostHeader?: string | null;
+  forwardedProtoHeader?: string | null;
+  configuredAppUrl?: string | null;
+}
+
+export interface CanonicalRedirectOptions extends CanonicalOriginContext {
+  method?: string;
+}
+
+function getPreferredCanonicalTarget(configuredAppUrl?: string | null): URL {
+  const fallback = new URL(BUSINESS_CONFIG.canonicalUrl);
+  const apex = BUSINESS_CONFIG.domain.toLowerCase();
+  const www = `www.${apex}`;
+  if (configuredAppUrl && /^https?:\/\//i.test(configuredAppUrl.trim())) {
+    try {
+      const configured = new URL(configuredAppUrl.trim());
+      const h = configured.hostname.toLowerCase();
+      if (h === apex || h === www) {
+        return new URL(`https://${configured.host}`);
+      }
+    } catch {
+      // ignore invalid APP_URL and fall back to BUSINESS_CONFIG.canonicalUrl
+    }
+  }
+  return fallback;
+}
+
+function extractIncomingHostAndProto(ctx: CanonicalOriginContext, fallbackUrl: URL) {
+  const rawHost = (
+    ctx.forwardedHostHeader ||
+    ctx.hostHeader ||
+    fallbackUrl.host ||
+    ''
+  )
+    .split(',')[0]
+    ?.trim()
+    .toLowerCase();
+  const hostname = rawHost.split(':')[0] || rawHost;
+  const rawProto = (
+    ctx.forwardedProtoHeader ||
+    fallbackUrl.protocol.replace(/:$/, '') ||
+    'https'
+  )
+    .split(',')[0]
+    ?.trim()
+    .toLowerCase();
+  const proto = rawProto === 'http' || rawProto === 'https' ? rawProto : 'https';
+  return { rawHost, hostname, proto };
+}
+
+export function resolveCanonicalBaseUrl(ctx: CanonicalOriginContext): string {
+  const configured = ctx.configuredAppUrl?.trim();
+  if (configured && /^https?:\/\//i.test(configured)) {
+    return configured.replace(/\/+$/, '');
+  }
+  let parsed: URL;
+  try {
+    parsed = new URL(ctx.rawUrl);
+  } catch {
+    return BUSINESS_CONFIG.canonicalUrl;
+  }
+  const { rawHost, hostname, proto } = extractIncomingHostAndProto(ctx, parsed);
+  const apex = BUSINESS_CONFIG.domain.toLowerCase();
+  const www = `www.${apex}`;
+  if (hostname === apex || hostname === www) {
+    return getPreferredCanonicalTarget(configured).origin;
+  }
+  if (!rawHost) return BUSINESS_CONFIG.canonicalUrl;
+  return `${proto}://${rawHost}`;
+}
+
+/**
+ * Enforces single-canonical-origin 301 redirects across Node & Cloudflare Edge:
+ * - Unifies www <-> non-www subdomain onto BUSINESS_CONFIG.canonicalUrl (default non-www)
+ * - Upgrades http:// -> https:// on production domain
+ * - Normalizes /index.html -> /, /styles -> /#portfolio, and trailing slashes (/about/ -> /about)
+ * Leaves localhost, *.run.app, *.pages.dev, and *.workers.dev previews undisturbed across hosts.
+ */
+export function getCanonicalRedirect(opts: CanonicalRedirectOptions): {
+  location: string;
+  status: 301 | 308;
+} | null {
+  let parsedUrl: URL;
+  try {
+    parsedUrl = new URL(opts.rawUrl);
+  } catch {
+    return null;
+  }
+
+  const method = (opts.method || 'GET').toUpperCase();
+  const isSafeRead = method === 'GET' || method === 'HEAD';
+  const { rawHost, hostname, proto } = extractIncomingHostAndProto(opts, parsedUrl);
+  if (!rawHost) return null;
+
+  const apex = BUSINESS_CONFIG.domain.toLowerCase();
+  const www = `www.${apex}`;
+  const isProdDomain = hostname === apex || hostname === www;
+  const canonicalTarget = getPreferredCanonicalTarget(opts.configuredAppUrl);
+
+  const originalPath = parsedUrl.pathname || '/';
+  let targetPath = originalPath;
+
+  if (isSafeRead && /^\/index\.html?$/i.test(originalPath)) {
+    targetPath = '/';
+  } else if (isSafeRead && /^\/styles\/?$/i.test(originalPath)) {
+    targetPath = '/#portfolio';
+  } else if (
+    isSafeRead &&
+    originalPath.length > 1 &&
+    originalPath.endsWith('/') &&
+    !originalPath.startsWith('/api/')
+  ) {
+    targetPath = originalPath.replace(/\/+$/, '') || '/';
+  }
+
+  const search = targetPath === '/#portfolio' ? '' : parsedUrl.search;
+
+  if (isProdDomain) {
+    const hostMismatch =
+      hostname !== canonicalTarget.hostname.toLowerCase() ||
+      rawHost !== canonicalTarget.host.toLowerCase();
+    const protoMismatch = proto !== 'https';
+    const pathChanged = targetPath !== originalPath;
+
+    if (hostMismatch || protoMismatch || pathChanged) {
+      return {
+        location: `${canonicalTarget.origin}${targetPath}${search}`,
+        status: isSafeRead ? 301 : 308,
+      };
+    }
+    return null;
+  }
+
+  // On dev/preview domains (localhost, *.run.app, *.pages.dev), only normalize path with 301
+  if (isSafeRead && targetPath !== originalPath) {
+    return {
+      location: `${proto}://${rawHost}${targetPath}${search}`,
+      status: 301,
+    };
+  }
+
+  return null;
 }
 
 function escapeHtml(input: string): string {
@@ -300,9 +495,28 @@ export function getRouteMeta(pathname: string, cms?: CmsContent | null): RouteMe
         robots: 'noindex, follow',
         canonicalPath: '/',
         heading: 'Page Not Found',
-        bodyHtml: `<main><h1>Page Not Found</h1><p>Return to <a href="/">RainSmiles Ink home</a>.</p></main>`,
+        bodyHtml: `<main><h1>Page Not Found</h1><p>The page you requested does not exist. Return to <a href="/">RainSmiles Ink home</a>.</p></main>`,
+        isNotFound: true,
       };
   }
+}
+
+export function getRouteStatusCode(pathname: string): 200 | 404 {
+  return getRouteMeta(pathname).isNotFound ? 404 : 200;
+}
+
+function resolveOgImageUrl(baseUrl: string, cms?: CmsContent | null): string {
+  const origin = baseUrl.replace(/\/+$/, '');
+  const candidate =
+    cms?.home?.heroMediaType === 'video' ? cms?.home?.heroPosterUrl : cms?.home?.heroBackgroundUrl;
+  if (candidate) {
+    const trimmed = candidate.trim();
+    if (/^https?:\/\//i.test(trimmed)) return trimmed;
+    if (trimmed.startsWith('/') && !trimmed.startsWith('//') && !trimmed.startsWith('/src/')) {
+      return `${origin}${trimmed}`;
+    }
+  }
+  return `${origin}/assets/rainsmiles-flower-icon.png`;
 }
 
 export function buildJsonLd(
@@ -311,12 +525,37 @@ export function buildJsonLd(
   profile: GoogleBusinessProfileData | null,
   cms?: CmsContent | null
 ): string {
-  const localBusiness: Record<string, unknown> = {
-    '@context': 'https://schema.org',
-    '@type': 'TattooParlor',
+  const origin = baseUrl.replace(/\/+$/, '');
+  const canonicalUrl = `${origin}${meta.canonicalPath}`;
+  const modifiedIso = getModifiedIso(cms);
+  const sameAs = Array.from(
+    new Set(
+      [
+        ...BUSINESS_CONFIG.platforms.map((p) => p.url),
+        profile?.googleMapsUri || '',
+      ].filter((u) => /^https?:\/\//i.test(u))
+    )
+  );
+
+  const organization: Record<string, unknown> = {
+    '@type': 'Organization',
+    '@id': `${origin}/#organization`,
     name: BUSINESS_CONFIG.legalName,
     alternateName: BUSINESS_CONFIG.brandName,
-    url: baseUrl,
+    url: origin,
+    logo: `${origin}/assets/rainsmiles-logo-88.png`,
+    email: BUSINESS_CONFIG.contact.email,
+    sameAs,
+  };
+
+  const localBusiness: Record<string, unknown> = {
+    '@type': 'TattooParlor',
+    '@id': `${origin}/#localbusiness`,
+    parentOrganization: { '@id': `${origin}/#organization` },
+    name: BUSINESS_CONFIG.legalName,
+    alternateName: BUSINESS_CONFIG.brandName,
+    url: origin,
+    image: resolveOgImageUrl(origin, cms),
     slogan: BUSINESS_CONFIG.primaryTagline,
     description:
       'Private custom tattoo studio specializing in story-driven tattoos, custom designs, and emotional storytelling through ink in Riversands, Midrand, Johannesburg.',
@@ -329,7 +568,7 @@ export function buildJsonLd(
       addressCountry: BUSINESS_CONFIG.address.countryCode,
     },
     areaServed: 'Johannesburg, Gauteng, South Africa',
-    sameAs: BUSINESS_CONFIG.platforms.map((p) => p.url),
+    sameAs,
   };
 
   if (profile?.nationalPhoneNumber) {
@@ -353,15 +592,25 @@ export function buildJsonLd(
     };
   }
 
-  const scripts = [
-    `<script type="application/ld+json">${JSON.stringify(localBusiness)}</script>`,
-  ];
+  const webPage: Record<string, unknown> = {
+    '@type': 'WebPage',
+    '@id': `${canonicalUrl}#webpage`,
+    url: canonicalUrl,
+    name: meta.title,
+    description: meta.description,
+    isPartOf: { '@id': `${origin}/#organization` },
+    about: { '@id': `${origin}/#localbusiness` },
+    datePublished: STUDIO_PUBLISHED_ISO,
+    dateModified: modifiedIso,
+  };
+
+  const graphNodes: Array<Record<string, unknown>> = [organization, localBusiness, webPage];
 
   if (meta.faqJsonLd) {
     const liveFaq = cms?.faqItems && cms.faqItems.length > 0 ? cms.faqItems : BUSINESS_CONFIG.faqItems;
-    const faqSchema = {
-      '@context': 'https://schema.org',
+    graphNodes.push({
       '@type': 'FAQPage',
+      '@id': `${canonicalUrl}#faq`,
       mainEntity: liveFaq.map((item) => ({
         '@type': 'Question',
         name: item.question,
@@ -370,11 +619,15 @@ export function buildJsonLd(
           text: item.answer,
         },
       })),
-    };
-    scripts.push(`<script type="application/ld+json">${JSON.stringify(faqSchema)}</script>`);
+    });
   }
 
-  return scripts.join('\n    ');
+  const schemaGraph = {
+    '@context': 'https://schema.org',
+    '@graph': graphNodes,
+  };
+
+  return `<script type="application/ld+json">${JSON.stringify(schemaGraph)}</script>`;
 }
 
 function serializeJsonForScript(value: unknown): string {
@@ -393,9 +646,12 @@ export function injectSsrHtml(
   profile: GoogleBusinessProfileData | null,
   cms?: CmsContent | null
 ): string {
+  const origin = baseUrl.replace(/\/+$/, '');
   const meta = getRouteMeta(pathname, cms);
-  const canonicalUrl = `${baseUrl.replace(/\/+$/, '')}${meta.canonicalPath}`;
-  const jsonLd = buildJsonLd(meta, baseUrl.replace(/\/+$/, ''), profile, cms);
+  const canonicalUrl = `${origin}${meta.canonicalPath}`;
+  const ogImageUrl = resolveOgImageUrl(origin, cms);
+  const modifiedIso = getModifiedIso(cms);
+  const jsonLd = buildJsonLd(meta, origin, profile, cms);
   const isHome = meta.canonicalPath === '/';
   const mainInner = isHome
     ? meta.bodyHtml
@@ -436,12 +692,32 @@ export function injectSsrHtml(
       () => escapeHtml(canonicalUrl)
     )
     .replace(
+      /<!--SSR_OG_IMAGE-->[\s\S]*?<!--\/SSR_OG_IMAGE-->/,
+      () => escapeHtml(ogImageUrl)
+    )
+    .replace(
+      /<!--SSR_PUBLISHED-->[\s\S]*?<!--\/SSR_PUBLISHED-->/,
+      () => escapeHtml(STUDIO_PUBLISHED_ISO)
+    )
+    .replace(
+      /<!--SSR_MODIFIED-->[\s\S]*?<!--\/SSR_MODIFIED-->/,
+      () => escapeHtml(modifiedIso)
+    )
+    .replace(
+      /<!--SSR_LAST_MODIFIED-->[\s\S]*?<!--\/SSR_LAST_MODIFIED-->/,
+      () => escapeHtml(modifiedIso)
+    )
+    .replace(
       /<!--SSR_TW_TITLE-->[\s\S]*?<!--\/SSR_TW_TITLE-->/,
       () => escapeHtml(meta.title)
     )
     .replace(
       /<!--SSR_TW_DESC-->[\s\S]*?<!--\/SSR_TW_DESC-->/,
       () => escapeHtml(meta.description)
+    )
+    .replace(
+      /<!--SSR_TW_IMAGE-->[\s\S]*?<!--\/SSR_TW_IMAGE-->/,
+      () => escapeHtml(ogImageUrl)
     )
     .replace(
       /<!--SSR_JSONLD-->[\s\S]*?<!--\/SSR_JSONLD-->/,
@@ -460,15 +736,194 @@ export function injectSsrHtml(
 export function buildRobotsTxt(baseUrl: string): string {
   const origin = baseUrl.replace(/\/+$/, '');
   return [
+    '# Standard search crawlers',
     'User-agent: *',
     'Allow: /',
     'Disallow: /admin',
     'Disallow: /admin/login',
+    'Disallow: /account',
+    'Disallow: /api/',
+    '',
+    '# Explicit AI assistant & answer-engine crawler rules',
+    'User-agent: GPTBot',
+    'Allow: /',
+    'Disallow: /admin',
+    'Disallow: /account',
+    'Disallow: /api/',
+    '',
+    'User-agent: OAI-SearchBot',
+    'Allow: /',
+    'Disallow: /admin',
+    'Disallow: /account',
+    'Disallow: /api/',
+    '',
+    'User-agent: ChatGPT-User',
+    'Allow: /',
+    'Disallow: /admin',
+    'Disallow: /account',
+    'Disallow: /api/',
+    '',
+    'User-agent: ClaudeBot',
+    'Allow: /',
+    'Disallow: /admin',
+    'Disallow: /account',
+    'Disallow: /api/',
+    '',
+    'User-agent: PerplexityBot',
+    'Allow: /',
+    'Disallow: /admin',
+    'Disallow: /account',
+    'Disallow: /api/',
+    '',
+    'User-agent: Google-Extended',
+    'Allow: /',
+    'Disallow: /admin',
+    'Disallow: /account',
     'Disallow: /api/',
     '',
     `Sitemap: ${origin}/sitemap.xml`,
     '',
   ].join('\n');
+}
+
+export function buildLlmsTxt(baseUrl: string): string {
+  const origin = baseUrl.replace(/\/+$/, '');
+  return [
+    `# ${BUSINESS_CONFIG.legalName}`,
+    '',
+    `> Private, story-driven custom tattoo studio in ${BUSINESS_CONFIG.address.locality}, ${BUSINESS_CONFIG.address.city}, ${BUSINESS_CONFIG.address.country} ("${BUSINESS_CONFIG.primaryTagline}"). Appointments use quote-first custom pricing and manual 50% EFT deposit verification.`,
+    '',
+    '## Studio Overview',
+    '',
+    `- **Legal Entity**: ${BUSINESS_CONFIG.legalName}`,
+    `- **Location**: ${BUSINESS_CONFIG.address.full}`,
+    `- **Specialties**: ${BUSINESS_CONFIG.specialties.join(', ')}`,
+    `- **Booking Model**: Request custom quote with reference image -> Receive quote -> Pay 50% EFT deposit with reference \`Tattoo-XXXXXX\` -> Verified in 2-12 business hours`,
+    `- **Contact**: ${BUSINESS_CONFIG.contact.email}`,
+    '',
+    '## Core Pages',
+    '',
+    `- [Home & Custom Portfolio](${origin}/): Studio overview, custom fine-line/blackwork/mandala styles, studio hours, and quote requests.`,
+    `- [About RainSmiles Ink](${origin}/about): Artist story, Cape Town roots, honoring Mila Brown, Bloodborne Pathogens & First Aid certifications, and partnership opportunities.`,
+    `- [Tattoo Aftercare Guide](${origin}/aftercare): Day-by-day cleansing, breathable hydration, sun protection, and medical warning signs.`,
+    `- [Tattoo Healing Timeline (Days 1-30+)](${origin}/healing-timeline): Stage-by-stage walkthrough covering stencil transfer, linework, cleanup, shading, second-skin wrap, washing, peeling, and dermal settling.`,
+    `- [Frequently Asked Questions](${origin}/faq): Answers on EFT booking deposits, 72-hour rescheduling, 18+ ID policy, hygiene standards, and healing times.`,
+    `- [Track Booking & Quote](${origin}/track): Client quote status lookup and EFT proof-of-payment upload using \`Tattoo-XXXXXX\` references.`,
+    '',
+    '## Policies & Legal',
+    '',
+    `- [Privacy Policy & POPIA Notice](${origin}/privacy-policy): POPIA data disclosures, cookie preferences, AdSense notice, and Information Officer details.`,
+    `- [Terms & Conditions](${origin}/terms): Studio appointment terms, 50% deposit policy, rescheduling rules, and age verification.`,
+    `- [Full Markdown Index](${origin}/llms-full.txt): Extended machine-readable studio and FAQ reference.`,
+    '',
+  ].join('\n');
+}
+
+export function buildLlmsFullTxt(baseUrl: string, cms?: CmsContent | null): string {
+  const origin = baseUrl.replace(/\/+$/, '');
+  const faqs = cms?.faqItems && cms.faqItems.length > 0 ? cms.faqItems : BUSINESS_CONFIG.faqItems;
+  return [
+    buildLlmsTxt(origin),
+    '## Tattoo Styles',
+    '',
+    ...BUSINESS_CONFIG.tattooStyles.map(
+      (s) => `- **${s.name}** (${s.sessionEstimate}): ${s.summary} Best for: ${s.bestFor}.`
+    ),
+    '',
+    '## Hygiene & Certifications',
+    '',
+    ...BUSINESS_CONFIG.certifications.map((c) => `- **${c.title}**: ${c.summary}`),
+    '',
+    '## Frequently Asked Questions',
+    '',
+    ...faqs.flatMap((f) => [`### ${f.question}`, '', f.answer, '']),
+  ].join('\n');
+}
+
+export function buildSecurityTxt(baseUrl: string): string {
+  const origin = baseUrl.replace(/\/+$/, '');
+  const expires = new Date(Date.now() + 365 * 24 * 60 * 60 * 1000).toISOString();
+  return [
+    `Contact: mailto:${BUSINESS_CONFIG.contact.email}`,
+    `Contact: mailto:${BUSINESS_CONFIG.contact.privacyEmail}`,
+    `Expires: ${expires}`,
+    'Preferred-Languages: en',
+    `Canonical: ${origin}/.well-known/security.txt`,
+    `Policy: ${origin}/privacy-policy`,
+    '',
+  ].join('\n');
+}
+
+export function wantsMarkdownResponse(acceptHeader: string | null | undefined): boolean {
+  if (!acceptHeader) return false;
+  const parts = acceptHeader
+    .toLowerCase()
+    .split(',')
+    .map((part, idx) => {
+      const [mimeRaw, ...params] = part.split(';').map((s) => s.trim());
+      const qParam = params.find((p) => p.startsWith('q='));
+      const qVal = qParam ? Number.parseFloat(qParam.slice(2)) : 1;
+      return {
+        mime: mimeRaw || '',
+        q: Number.isFinite(qVal) ? qVal : 1,
+        idx,
+      };
+    });
+
+  const md = parts.find((p) => p.mime === 'text/markdown' && p.q > 0);
+  if (!md) return false;
+  const html = parts.find((p) => p.mime === 'text/html' && p.q > 0);
+  if (!html) return true;
+  if (md.q !== html.q) return md.q > html.q;
+  return md.idx < html.idx;
+}
+
+function htmlSnippetToMarkdown(html: string): string {
+  return html
+    .replace(/<h1[^>]*>([\s\S]*?)<\/h1>/gi, '\n# $1\n\n')
+    .replace(/<h2[^>]*>([\s\S]*?)<\/h2>/gi, '\n## $1\n\n')
+    .replace(/<h3[^>]*>([\s\S]*?)<\/h3>/gi, '\n### $1\n\n')
+    .replace(/<li[^>]*>([\s\S]*?)<\/li>/gi, '- $1\n')
+    .replace(/<p[^>]*>([\s\S]*?)<\/p>/gi, '$1\n\n')
+    .replace(/<a[^>]*href="([^"]+)"[^>]*>([\s\S]*?)<\/a>/gi, '[$2]($1)')
+    .replace(/<strong[^>]*>([\s\S]*?)<\/strong>/gi, '**$1**')
+    .replace(/<[^>]+>/g, '')
+    .replace(/&amp;/g, '&')
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/&quot;/g, '"')
+    .replace(/&#39;/g, "'")
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+}
+
+export function buildMarkdownPage(
+  pathname: string,
+  baseUrl: string,
+  cms?: CmsContent | null
+): { status: 200 | 404; markdown: string } {
+  const origin = baseUrl.replace(/\/+$/, '');
+  const meta = getRouteMeta(pathname, cms);
+  const canonicalUrl = `${origin}${meta.canonicalPath}`;
+  const modifiedIso = getModifiedIso(cms);
+  const bodyMd = htmlSnippetToMarkdown(meta.bodyHtml);
+  const markdown = [
+    `---`,
+    `title: "${meta.title.replace(/"/g, '\\"')}"`,
+    `description: "${meta.description.replace(/"/g, '\\"')}"`,
+    `canonical: "${canonicalUrl}"`,
+    `published: "${STUDIO_PUBLISHED_ISO}"`,
+    `updated: "${modifiedIso}"`,
+    `---`,
+    '',
+    bodyMd,
+    '',
+  ].join('\n');
+
+  return {
+    status: meta.isNotFound ? 404 : 200,
+    markdown,
+  };
 }
 
 export function buildSitemapXml(baseUrl: string): string {

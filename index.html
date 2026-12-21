@@ -13,9 +13,15 @@
     <meta property="og:title" content="<!--SSR_OG_TITLE-->RainSmiles Ink (Pty) Ltd | Custom Tattoo Studio, Midrand<!--/SSR_OG_TITLE-->" />
     <meta property="og:description" content="<!--SSR_OG_DESC-->Story-driven custom tattoos in Riversands, Midrand, Johannesburg. Smiles Forged in Pain — private sessions with manual EFT booking verification.<!--/SSR_OG_DESC-->" />
     <meta property="og:url" content="<!--SSR_OG_URL-->https://rainsmilesink.co.za/<!--/SSR_OG_URL-->" />
+    <meta property="og:image" content="<!--SSR_OG_IMAGE-->https://rainsmilesink.co.za/assets/rainsmiles-flower-icon.png<!--/SSR_OG_IMAGE-->" />
+    <meta property="og:image:alt" content="RainSmiles Ink (Pty) Ltd — Custom Tattoo Studio, Midrand" />
+    <meta property="article:published_time" content="<!--SSR_PUBLISHED-->2025-01-15T00:00:00.000Z<!--/SSR_PUBLISHED-->" />
+    <meta property="article:modified_time" content="<!--SSR_MODIFIED-->2026-12-21T00:00:00.000Z<!--/SSR_MODIFIED-->" />
+    <meta name="last-modified" content="<!--SSR_LAST_MODIFIED-->2026-12-21T00:00:00.000Z<!--/SSR_LAST_MODIFIED-->" />
     <meta name="twitter:card" content="summary_large_image" />
     <meta name="twitter:title" content="<!--SSR_TW_TITLE-->RainSmiles Ink (Pty) Ltd | Custom Tattoo Studio, Midrand<!--/SSR_TW_TITLE-->" />
     <meta name="twitter:description" content="<!--SSR_TW_DESC-->Story-driven custom tattoos in Riversands, Midrand, Johannesburg. Smiles Forged in Pain — private sessions with manual EFT booking verification.<!--/SSR_TW_DESC-->" />
+    <meta name="twitter:image" content="<!--SSR_TW_IMAGE-->https://rainsmilesink.co.za/assets/rainsmiles-flower-icon.png<!--/SSR_TW_IMAGE-->" />
     <meta name="theme-color" content="#06142B" />
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
     <link rel="preconnect" href="https://fonts.googleapis.com" />
@@ -70,19 +76,38 @@
     <script type="application/ld+json">
       {
         "@context": "https://schema.org",
-        "@type": "TattooParlor",
-        "name": "RainSmiles Ink (Pty) Ltd",
-        "url": "https://rainsmilesink.co.za",
-        "slogan": "SMILES FORGED IN PAIN",
-        "description": "Private custom tattoo studio specializing in story-driven tattoos, custom designs, and emotional storytelling through ink in Riversands, Midrand, Johannesburg.",
-        "address": {
-          "@type": "PostalAddress",
-          "streetAddress": "22 Century Boulevard, Riversands",
-          "addressLocality": "Midrand, Johannesburg",
-          "postalCode": "2191",
-          "addressCountry": "ZA"
-        },
-        "areaServed": "Johannesburg, Gauteng, South Africa"
+        "@graph": [
+          {
+            "@type": "Organization",
+            "@id": "https://rainsmilesink.co.za/#organization",
+            "name": "RainSmiles Ink (Pty) Ltd",
+            "url": "https://rainsmilesink.co.za",
+            "logo": "https://rainsmilesink.co.za/assets/rainsmiles-logo-88.png",
+            "email": "bookings@rainsmilesink.co.za",
+            "sameAs": [
+              "https://www.instagram.com/",
+              "https://www.tiktok.com/",
+              "https://www.youtube.com/"
+            ]
+          },
+          {
+            "@type": "TattooParlor",
+            "@id": "https://rainsmilesink.co.za/#localbusiness",
+            "name": "RainSmiles Ink (Pty) Ltd",
+            "url": "https://rainsmilesink.co.za",
+            "image": "https://rainsmilesink.co.za/assets/rainsmiles-flower-icon.png",
+            "slogan": "SMILES FORGED IN PAIN",
+            "description": "Private custom tattoo studio specializing in story-driven tattoos, custom designs, and emotional storytelling through ink in Riversands, Midrand, Johannesburg.",
+            "address": {
+              "@type": "PostalAddress",
+              "streetAddress": "22 Century Boulevard, Riversands",
+              "addressLocality": "Midrand, Johannesburg",
+              "postalCode": "2191",
+              "addressCountry": "ZA"
+            },
+            "areaServed": "Johannesburg, Gauteng, South Africa"
+          }
+        ]
       }
     </script>
     <!--/SSR_JSONLD-->

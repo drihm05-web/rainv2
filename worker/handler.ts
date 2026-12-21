@@ -14,7 +14,20 @@ import { DEFAULT_CMS_CONTENT } from '../src/config/defaultCms.ts';
 import type { CmsContent } from '../src/types/cms.ts';
 import { sanitizeCmsContent } from '../server/cmsSanitize.ts';
 import { dispatchStudioNotification } from '../server/notifications.ts';
-import { buildRobotsTxt, buildSitemapXml, injectSsrHtml } from '../server/ssr.ts';
+import {
+  buildLlmsFullTxt,
+  buildLlmsTxt,
+  buildMarkdownPage,
+  buildRobotsTxt,
+  buildSecurityTxt,
+  buildSitemapXml,
+  getCanonicalRedirect,
+  getRouteStatusCode,
+  getSecurityHeaders,
+  injectSsrHtml,
+  resolveCanonicalBaseUrl,
+  wantsMarkdownResponse,
+} from '../server/ssr.ts';
 import type { CfExecutionContext, CloudflareEnv } from './types.ts';
 
 const CMS_CACHE_KEY = 'cms_content_v1';
@@ -249,11 +262,13 @@ async function getAdminSession(
 }
 
 function getBaseUrl(request: Request, env: CloudflareEnv): string {
-  if (env.APP_URL && /^https?:\/\//.test(env.APP_URL)) {
-    return env.APP_URL.replace(/\/+$/, '');
-  }
-  const url = new URL(request.url);
-  return `${url.protocol}//${url.host}`;
+  return resolveCanonicalBaseUrl({
+    rawUrl: request.url,
+    hostHeader: request.headers.get('host'),
+    forwardedHostHeader: request.headers.get('x-forwarded-host'),
+    forwardedProtoHeader: request.headers.get('x-forwarded-proto'),
+    configuredAppUrl: env.APP_URL,
+  });
 }
 
 interface ClientSessionPayload {
@@ -1507,18 +1522,65 @@ function isStaticAssetPath(pathname: string): boolean {
   return /\.(js|mjs|css|jpg|jpeg|png|webp|avif|svg|ico|woff|woff2|ttf|map)$/i.test(pathname);
 }
 
+function applyEdgeSecurityHeaders(response: Response, request: Request): Response {
+  const secHeaders = getSecurityHeaders({
+    hostHeader: request.headers.get('host'),
+    forwardedHostHeader: request.headers.get('x-forwarded-host') || new URL(request.url).host,
+  });
+  const headers = new Headers(response.headers);
+  for (const [key, value] of Object.entries(secHeaders)) {
+    if (!headers.has(key)) {
+      headers.set(key, value);
+    }
+  }
+  return new Response(response.body, {
+    status: response.status,
+    statusText: response.statusText,
+    headers,
+  });
+}
+
 export async function handleEdgeRequest(
   request: Request,
   env: CloudflareEnv,
   _ctx?: CfExecutionContext
 ): Promise<Response> {
+  const response = await handleEdgeRequestInner(request, env, _ctx);
+  return applyEdgeSecurityHeaders(response, request);
+}
+
+async function handleEdgeRequestInner(
+  request: Request,
+  env: CloudflareEnv,
+  _ctx?: CfExecutionContext
+): Promise<Response> {
+  // 0. CANONICAL 301 REDIRECTS (unify www/non-www subdomain, HTTPS, /index.html, trailing slashes)
+  const redirect = getCanonicalRedirect({
+    rawUrl: request.url,
+    hostHeader: request.headers.get('host'),
+    forwardedHostHeader: request.headers.get('x-forwarded-host'),
+    forwardedProtoHeader: request.headers.get('x-forwarded-proto'),
+    method: request.method,
+    configuredAppUrl: env.APP_URL,
+  });
+  if (redirect) {
+    return new Response(null, {
+      status: redirect.status,
+      headers: {
+        Location: redirect.location,
+        'Cache-Control': 'public, max-age=3600',
+      },
+    });
+  }
+
   const url = new URL(request.url);
   const pathname = url.pathname === '/' ? '/' : url.pathname.replace(/\/+$/, '');
   const baseUrl = getBaseUrl(request, env);
+  const isReadMethod = request.method === 'GET' || request.method === 'HEAD';
 
-  // 1. REAL STATIC CRAWL FILES (never caught by SPA fallback)
-  if (pathname === '/robots.txt' && request.method === 'GET') {
-    return new Response(buildRobotsTxt(baseUrl), {
+  // 1. REAL STATIC CRAWL & AGENT INDEX FILES (never caught by SPA fallback)
+  if (pathname === '/robots.txt' && isReadMethod) {
+    return new Response(request.method === 'HEAD' ? null : buildRobotsTxt(baseUrl), {
       status: 200,
       headers: {
         'Content-Type': 'text/plain; charset=utf-8',
@@ -1527,8 +1589,8 @@ export async function handleEdgeRequest(
     });
   }
 
-  if (pathname === '/sitemap.xml' && request.method === 'GET') {
-    return new Response(buildSitemapXml(baseUrl), {
+  if (pathname === '/sitemap.xml' && isReadMethod) {
+    return new Response(request.method === 'HEAD' ? null : buildSitemapXml(baseUrl), {
       status: 200,
       headers: {
         'Content-Type': 'application/xml; charset=utf-8',
@@ -1537,8 +1599,43 @@ export async function handleEdgeRequest(
     });
   }
 
+  if (pathname === '/llms.txt' && isReadMethod) {
+    return new Response(request.method === 'HEAD' ? null : buildLlmsTxt(baseUrl), {
+      status: 200,
+      headers: {
+        'Content-Type': 'text/markdown; charset=utf-8',
+        'Cache-Control': 'public, max-age=3600',
+      },
+    });
+  }
+
+  if (pathname === '/llms-full.txt' && isReadMethod) {
+    const cms = request.method === 'HEAD' ? null : await fetchEdgeCms(env);
+    return new Response(request.method === 'HEAD' ? null : buildLlmsFullTxt(baseUrl, cms), {
+      status: 200,
+      headers: {
+        'Content-Type': 'text/markdown; charset=utf-8',
+        'Cache-Control': 'public, max-age=3600',
+      },
+    });
+  }
+
+  if (pathname === '/.well-known/security.txt' && isReadMethod) {
+    return new Response(request.method === 'HEAD' ? null : buildSecurityTxt(baseUrl), {
+      status: 200,
+      headers: {
+        'Content-Type': 'text/plain; charset=utf-8',
+        'Cache-Control': 'public, max-age=3600',
+      },
+    });
+  }
+
+  if (pathname === '/security.txt' && isReadMethod) {
+    return Response.redirect(`${baseUrl}/.well-known/security.txt`, 301);
+  }
+
   // Permanent 301 redirect for removed /styles route
-  if (pathname === '/styles' && request.method === 'GET') {
+  if (pathname === '/styles' && isReadMethod) {
     return Response.redirect(`${baseUrl}/#portfolio`, 301);
   }
 
@@ -1552,7 +1649,23 @@ export async function handleEdgeRequest(
     return env.ASSETS.fetch(request);
   }
 
-  // 4. Edge SSR HTML Pre-rendering for all public & admin routes
+  // 4. Clean Markdown Content Negotiation for AI Agents (Accept: text/markdown)
+  if (isReadMethod && wantsMarkdownResponse(request.headers.get('accept'))) {
+    const cms = await fetchEdgeCms(env);
+    const { status, markdown } = buildMarkdownPage(pathname, baseUrl, cms);
+    return new Response(request.method === 'HEAD' ? null : markdown, {
+      status,
+      headers: {
+        'Content-Type': 'text/markdown; charset=utf-8',
+        Vary: 'Accept',
+        'Cache-Control': pathname.startsWith('/admin')
+          ? 'no-store'
+          : 'public, max-age=0, must-revalidate',
+      },
+    });
+  }
+
+  // 5. Edge SSR HTML Pre-rendering for all routes (returns 404 HTTP status for missing pages)
   if (env.ASSETS) {
     const assetRes = await env.ASSETS.fetch(new Request(new URL('/index.html', request.url)));
     if (assetRes.ok) {
@@ -1562,12 +1675,12 @@ export async function handleEdgeRequest(
         fetchEdgeCms(env),
       ]);
       const html = injectSsrHtml(template, pathname, baseUrl, profile, cms);
-      return new Response(html, {
-        status: 200,
+      const status = getRouteStatusCode(pathname);
+      return new Response(request.method === 'HEAD' ? null : html, {
+        status,
         headers: {
           'Content-Type': 'text/html; charset=utf-8',
-          'X-Content-Type-Options': 'nosniff',
-          'Referrer-Policy': 'strict-origin-when-cross-origin',
+          Vary: 'Accept',
           'Cache-Control': pathname.startsWith('/admin')
             ? 'no-store'
             : 'public, max-age=0, must-revalidate',

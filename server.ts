@@ -42,7 +42,20 @@ import {
 } from './server/store.ts';
 import { sanitizeCmsContent } from './server/cmsSanitize.ts';
 import { dispatchStudioNotification } from './server/notifications.ts';
-import { buildRobotsTxt, buildSitemapXml, injectSsrHtml } from './server/ssr.ts';
+import {
+  buildLlmsFullTxt,
+  buildLlmsTxt,
+  buildMarkdownPage,
+  buildRobotsTxt,
+  buildSecurityTxt,
+  buildSitemapXml,
+  getCanonicalRedirect,
+  getRouteStatusCode,
+  getSecurityHeaders,
+  injectSsrHtml,
+  resolveCanonicalBaseUrl,
+  wantsMarkdownResponse,
+} from './server/ssr.ts';
 
 dotenv.config();
 
@@ -102,12 +115,15 @@ function clearCookieHeader(res: Response, name: string): void {
 }
 
 function getBaseUrl(req: Request): string {
-  if (process.env.APP_URL && /^https?:\/\//.test(process.env.APP_URL)) {
-    return process.env.APP_URL.replace(/\/+$/, '');
-  }
   const host = req.get('x-forwarded-host') || req.get('host') || 'rainsmilesink.co.za';
   const proto = req.get('x-forwarded-proto') || req.protocol || 'https';
-  return `${proto}://${host}`;
+  return resolveCanonicalBaseUrl({
+    rawUrl: `${proto}://${host}${req.originalUrl || '/'}`,
+    hostHeader: req.get('host'),
+    forwardedHostHeader: req.get('x-forwarded-host'),
+    forwardedProtoHeader: req.get('x-forwarded-proto'),
+    configuredAppUrl: process.env.APP_URL,
+  });
 }
 
 function getAuthenticatedSession(req: Request): SessionPayload | null {
@@ -402,14 +418,39 @@ async function startServer(): Promise<void> {
   app.set('trust proxy', 1);
   app.disable('x-powered-by');
 
-  // Security headers compatible with AI Studio iframe
-  app.use((_req, res, next) => {
-    res.setHeader('X-Content-Type-Options', 'nosniff');
-    res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+  // Core security headers (enforces HSTS & frame-ancestors on production while keeping AI Studio preview iframe working)
+  app.use((req, res, next) => {
+    const secHeaders = getSecurityHeaders({
+      hostHeader: req.get('host'),
+      forwardedHostHeader: req.get('x-forwarded-host'),
+    });
+    for (const [key, value] of Object.entries(secHeaders)) {
+      res.setHeader(key, value);
+    }
     next();
   });
 
-  // REAL STATIC CRAWL FILES (registered before SPA fallback & Vite)
+  // Canonical 301 Redirects: unify www/non-www subdomain, HTTPS, /index.html, and trailing slashes
+  app.use((req, res, next) => {
+    const host = req.get('x-forwarded-host') || req.get('host') || 'rainsmilesink.co.za';
+    const proto = req.get('x-forwarded-proto') || req.protocol || 'https';
+    const redirect = getCanonicalRedirect({
+      rawUrl: `${proto}://${host}${req.originalUrl || '/'}`,
+      hostHeader: req.get('host'),
+      forwardedHostHeader: req.get('x-forwarded-host'),
+      forwardedProtoHeader: req.get('x-forwarded-proto'),
+      method: req.method,
+      configuredAppUrl: process.env.APP_URL,
+    });
+    if (redirect) {
+      res.setHeader('Cache-Control', 'public, max-age=3600');
+      res.redirect(redirect.status, redirect.location);
+      return;
+    }
+    next();
+  });
+
+  // REAL STATIC CRAWL & AGENT INDEX FILES (registered before SPA fallback & Vite)
   app.get('/robots.txt', (req, res) => {
     res.setHeader('Content-Type', 'text/plain; charset=utf-8');
     res.setHeader('Cache-Control', 'public, max-age=3600');
@@ -420,6 +461,29 @@ async function startServer(): Promise<void> {
     res.setHeader('Content-Type', 'application/xml; charset=utf-8');
     res.setHeader('Cache-Control', 'public, max-age=3600');
     res.status(200).send(buildSitemapXml(getBaseUrl(req)));
+  });
+
+  app.get('/llms.txt', (req, res) => {
+    res.setHeader('Content-Type', 'text/markdown; charset=utf-8');
+    res.setHeader('Cache-Control', 'public, max-age=3600');
+    res.status(200).send(buildLlmsTxt(getBaseUrl(req)));
+  });
+
+  app.get('/llms-full.txt', (req, res) => {
+    const cms = loadStore().cms;
+    res.setHeader('Content-Type', 'text/markdown; charset=utf-8');
+    res.setHeader('Cache-Control', 'public, max-age=3600');
+    res.status(200).send(buildLlmsFullTxt(getBaseUrl(req), cms));
+  });
+
+  app.get('/.well-known/security.txt', (req, res) => {
+    res.setHeader('Content-Type', 'text/plain; charset=utf-8');
+    res.setHeader('Cache-Control', 'public, max-age=3600');
+    res.status(200).send(buildSecurityTxt(getBaseUrl(req)));
+  });
+
+  app.get('/security.txt', (_req, res) => {
+    res.redirect(301, '/.well-known/security.txt');
   });
 
   // Permanent 301 redirect for removed /styles route (prevents soft-404s and preserves SEO)
@@ -2889,16 +2953,35 @@ async function startServer(): Promise<void> {
       }
       try {
         const pathname = req.originalUrl.split('?')[0] || '/';
+        const cms = loadStore().cms;
+        const baseUrl = getBaseUrl(req);
+
+        if (wantsMarkdownResponse(req.get('accept'))) {
+          const { status, markdown } = buildMarkdownPage(pathname, baseUrl, cms);
+          res
+            .status(status)
+            .set({
+              'Content-Type': 'text/markdown; charset=utf-8',
+              Vary: 'Accept',
+              'Cache-Control': pathname.startsWith('/admin')
+                ? 'no-store'
+                : 'public, max-age=0, must-revalidate',
+            })
+            .end(markdown);
+          return;
+        }
+
         const templatePath = path.resolve(process.cwd(), 'index.html');
         const rawTemplate = fs.readFileSync(templatePath, 'utf8');
         const transformed = await vite.transformIndexHtml(req.originalUrl, rawTemplate);
         const profile = await fetchGoogleProfileData(false);
-        const cms = loadStore().cms;
-        const html = injectSsrHtml(transformed, pathname, getBaseUrl(req), profile, cms);
+        const html = injectSsrHtml(transformed, pathname, baseUrl, profile, cms);
+        const status = getRouteStatusCode(pathname);
         res
-          .status(200)
+          .status(status)
           .set({
             'Content-Type': 'text/html; charset=utf-8',
+            Vary: 'Accept',
             'Cache-Control': pathname.startsWith('/admin')
               ? 'no-store'
               : 'public, max-age=0, must-revalidate',
@@ -2918,14 +3001,33 @@ async function startServer(): Promise<void> {
         return;
       }
       const pathname = req.originalUrl.split('?')[0] || '/';
+      const cms = loadStore().cms;
+      const baseUrl = getBaseUrl(req);
+
+      if (wantsMarkdownResponse(req.get('accept'))) {
+        const { status, markdown } = buildMarkdownPage(pathname, baseUrl, cms);
+        res
+          .status(status)
+          .set({
+            'Content-Type': 'text/markdown; charset=utf-8',
+            Vary: 'Accept',
+            'Cache-Control': pathname.startsWith('/admin')
+              ? 'no-store'
+              : 'public, max-age=0, must-revalidate',
+          })
+          .end(markdown);
+        return;
+      }
+
       const template = fs.readFileSync(path.join(distDir, 'index.html'), 'utf8');
       const profile = await fetchGoogleProfileData(false);
-      const cms = loadStore().cms;
-      const html = injectSsrHtml(template, pathname, getBaseUrl(req), profile, cms);
+      const html = injectSsrHtml(template, pathname, baseUrl, profile, cms);
+      const status = getRouteStatusCode(pathname);
       res
-        .status(200)
+        .status(status)
         .set({
           'Content-Type': 'text/html; charset=utf-8',
+          Vary: 'Accept',
           'Cache-Control': pathname.startsWith('/admin')
             ? 'no-store'
             : 'public, max-age=0, must-revalidate',
