@@ -401,6 +401,31 @@ export async function logoutClientAccount(): Promise<void> {
   });
 }
 
+export async function requestClientPasswordReset(
+  email: string
+): Promise<{ ok: boolean; message: string }> {
+  const res = await fetch('/api/client/auth/forgot-password', {
+    method: 'POST',
+    headers: MUTATION_HEADERS,
+    credentials: 'same-origin',
+    body: JSON.stringify({ email }),
+  });
+  return readJson(res);
+}
+
+export async function confirmClientPasswordReset(
+  token: string,
+  newPassword: string
+): Promise<import('../types/studio.ts').ClientAuthStatusResponse> {
+  const res = await fetch('/api/client/auth/reset-password', {
+    method: 'POST',
+    headers: MUTATION_HEADERS,
+    credentials: 'same-origin',
+    body: JSON.stringify({ token, newPassword }),
+  });
+  return readJson(res);
+}
+
 export async function fetchClientBookings(): Promise<{
   bookings: ClientBookingStatusView[];
   disclosures: import('../types/studio.ts').DisclosureFormRecord[];

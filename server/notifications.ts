@@ -40,7 +40,8 @@ export interface StudioNotificationEvent {
     | 'disclosure_sent'
     | 'disclosure_acknowledged'
     | 'session_completed'
-    | 'healed_photo_submitted';
+    | 'healed_photo_submitted'
+    | 'password_reset';
   reference: string;
   toAdminEmail?: string;
   toClientEmail?: string;
@@ -88,8 +89,7 @@ function buildEmailBodies(evt: StudioNotificationEvent): { text: string; html: s
     '=========================================================================',
     '',
     evt.summary,
-    '',
-    `Tracking Reference: ${evt.reference}`,
+    ...(evt.event === 'password_reset' ? [] : ['', `Tracking Reference: ${evt.reference}`]),
   ];
 
   for (const [k, v] of detailsEntries) {
@@ -205,11 +205,15 @@ function buildEmailBodies(evt: StudioNotificationEvent): { text: string; html: s
       <p style="margin:3px 0 0;color:#C7B897;font-size:10px;letter-spacing:0.12em;">SMILES FORGED IN PAIN · &ldquo;Even after the storm, rain can still bring smiles&rdquo;</p>
       <h2 style="margin:14px 0 12px;color:#EED084;font-size:19px;line-height:1.3;">${escapeHtml(evt.subject)}</h2>
       <p style="margin:0 0 14px;color:#F6EFE0;font-size:13px;line-height:1.65;">${safeSummary}</p>
-      <div style="background:#0B1F3D;border:1px solid #D4A85733;padding:12px 14px;margin:14px 0;">
+      ${
+        evt.event === 'password_reset'
+          ? ''
+          : `<div style="background:#0B1F3D;border:1px solid #D4A85733;padding:12px 14px;margin:14px 0;">
         <p style="margin:0 0 4px;color:#D4A857;font-size:10px;letter-spacing:0.14em;text-transform:uppercase;">Booking Reference</p>
         <p style="margin:0;font-family:monospace;font-size:16px;color:#EED084;font-weight:700;">${safeRef}</p>
         ${detailRowsHtml ? `<table style="margin-top:10px;border-collapse:collapse;width:100%;">${detailRowsHtml}</table>` : ''}
-      </div>
+      </div>`
+      }
       ${receiptHtml}
       ${nextStepsHtml}
       ${fileLinkHtml}

@@ -17,8 +17,10 @@ import { useCms } from '../context/CmsContext.tsx';
 import { useClientAuth } from '../context/ClientAuthContext.tsx';
 import {
   acknowledgeDisclosureForm,
+  confirmClientPasswordReset,
   fetchClientBookings,
   fetchClientHealedPhotos,
+  requestClientPasswordReset,
   respondToQuote,
   submitClientHealedPhoto,
   uploadClientSignedDisclosure,
@@ -66,10 +68,13 @@ interface AccountPageProps {
 
 export function AccountPage({ onOpenBooking }: AccountPageProps) {
   const { cms } = useCms();
-  const { client, loading: authLoading, register, login, logout } = useClientAuth();
+  const { client, loading: authLoading, refresh: refreshAuth, register, login, logout } = useClientAuth();
 
   // Auth form state
-  const [authMode, setAuthMode] = useState<'login' | 'register'>('register');
+  const [authMode, setAuthMode] = useState<'login' | 'register' | 'forgot' | 'reset'>('register');
+  const [resetToken, setResetToken] = useState<string>('');
+  const [confirmNewPassword, setConfirmNewPassword] = useState('');
+  const [resetMessage, setResetMessage] = useState<string | null>(null);
   const [firstName, setFirstName] = useState('');
   const [lastName, setLastName] = useState('');
   const [phone, setPhone] = useState('');
@@ -78,6 +83,23 @@ export function AccountPage({ onOpenBooking }: AccountPageProps) {
   const [password, setPassword] = useState('');
   const [popiaConsent, setPopiaConsent] = useState(true);
   const [authBusy, setAuthBusy] = useState(false);
+
+  // Detect ?resetToken=... from Resend email link and immediately strip it from the URL bar
+  useEffect(() => {
+    try {
+      const params = new URLSearchParams(window.location.search);
+      const token = params.get('resetToken')?.trim();
+      if (token) {
+        setResetToken(token);
+        setAuthMode('reset');
+        setResetMessage(null);
+        setError(null);
+        window.history.replaceState({}, '', window.location.pathname);
+      }
+    } catch {
+      // ignore malformed query string
+    }
+  }, []);
 
   // Dashboard state
   const [activeTab, setActiveTab] = useState<AccountTab>('bookings');
@@ -143,18 +165,45 @@ export function AccountPage({ onOpenBooking }: AccountPageProps) {
   const handleAuthSubmit = async (e: FormEvent) => {
     e.preventDefault();
     setError(null);
+    setResetMessage(null);
     if (authMode === 'register' && !popiaConsent) {
       setError('Please confirm POPIA consent so we can save your profile and booking records.');
       return;
+    }
+    if (authMode === 'reset') {
+      if (password.length < 8 || password.length > 128) {
+        setError('New password must be between 8 and 128 characters.');
+        return;
+      }
+      if (password !== confirmNewPassword) {
+        setError('Passwords do not match.');
+        return;
+      }
     }
     setAuthBusy(true);
     try {
       if (authMode === 'register') {
         await register({ firstName, lastName, phone, email, dateOfBirth, password });
-      } else {
+        setPassword('');
+      } else if (authMode === 'login') {
         await login(email, password);
+        setPassword('');
+      } else if (authMode === 'forgot') {
+        const res = await requestClientPasswordReset(email);
+        setResetMessage(
+          res.message ||
+            'If an account exists for that email, we have sent a password reset link via email.'
+        );
+        showToast('Password reset request received — check your inbox.', 'success');
+      } else if (authMode === 'reset') {
+        await confirmClientPasswordReset(resetToken, password);
+        setResetToken('');
+        setPassword('');
+        setConfirmNewPassword('');
+        setAuthMode('login');
+        await refreshAuth();
+        setFeedback('Your password has been updated and you are now signed in.');
       }
-      setPassword('');
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Authentication failed.');
     } finally {
@@ -440,7 +489,7 @@ export function AccountPage({ onOpenBooking }: AccountPageProps) {
     );
   }
 
-  if (!client) {
+  if (!client || authMode === 'reset') {
     return (
       <article className="mx-auto max-w-lg px-4 py-14 sm:px-6 lg:py-20">
         <header className="text-center">
@@ -448,48 +497,76 @@ export function AccountPage({ onOpenBooking }: AccountPageProps) {
             CLIENT PORTAL
           </p>
           <h1 className="mt-2 font-display text-3xl font-bold text-[#F6EFE0]">
-            {authMode === 'register' ? 'Create Your Client Account' : 'Sign In to Your Account'}
+            {authMode === 'register'
+              ? 'Create Your Client Account'
+              : authMode === 'forgot'
+                ? 'Reset Your Password'
+                : authMode === 'reset'
+                  ? 'Choose a New Password'
+                  : 'Sign In to Your Account'}
           </h1>
           <p className="mt-2 text-sm text-[#C7B897]">
-            Track every <span className="font-mono text-[#EED084]">Tattoo-XXXXXX</span> reference, review studio quotations, upload EFT payments, and sign disclosure forms in your Files Vault.
+            {authMode === 'forgot'
+              ? 'Enter your account email and we will send you a single-use password reset link via email (valid for 30 minutes).'
+              : authMode === 'reset'
+                ? 'Enter a new password for your RainSmiles Ink client account below.'
+                : (
+                  <>
+                    Track every <span className="font-mono text-[#EED084]">Tattoo-XXXXXX</span> reference, review studio quotations, upload EFT payments, and sign disclosure forms in your Files Vault.
+                  </>
+                )}
           </p>
         </header>
 
-        <div className="mt-6 grid grid-cols-2 gap-1 border border-[#D4A857]/25 bg-[#0B1F3D] p-1 text-xs font-semibold">
-          <button
-            type="button"
-            onClick={() => {
-              setAuthMode('register');
-              setError(null);
-            }}
-            className={`rounded-sm py-2 ${
-              authMode === 'register'
-                ? 'bg-[#D4A857] text-[#06142B]'
-                : 'text-[#C7B897] hover:text-[#F6EFE0]'
-            }`}
-          >
-            Create Account
-          </button>
-          <button
-            type="button"
-            onClick={() => {
-              setAuthMode('login');
-              setError(null);
-            }}
-            className={`rounded-sm py-2 ${
-              authMode === 'login'
-                ? 'bg-[#D4A857] text-[#06142B]'
-                : 'text-[#C7B897] hover:text-[#F6EFE0]'
-            }`}
-          >
-            Sign In
-          </button>
-        </div>
+        {authMode !== 'forgot' && authMode !== 'reset' && (
+          <div className="mt-6 grid grid-cols-2 gap-1 border border-[#D4A857]/25 bg-[#0B1F3D] p-1 text-xs font-semibold">
+            <button
+              type="button"
+              onClick={() => {
+                setAuthMode('register');
+                setError(null);
+                setResetMessage(null);
+              }}
+              className={`min-h-[44px] rounded-sm py-2 ${
+                authMode === 'register'
+                  ? 'bg-[#D4A857] text-[#06142B]'
+                  : 'text-[#C7B897] hover:text-[#F6EFE0]'
+              }`}
+            >
+              Create Account
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setAuthMode('login');
+                setError(null);
+                setResetMessage(null);
+              }}
+              className={`min-h-[44px] rounded-sm py-2 ${
+                authMode === 'login'
+                  ? 'bg-[#D4A857] text-[#06142B]'
+                  : 'text-[#C7B897] hover:text-[#F6EFE0]'
+              }`}
+            >
+              Sign In
+            </button>
+          </div>
+        )}
 
         <form
           onSubmit={handleAuthSubmit}
           className="mt-5 space-y-4 border border-[#D4A857]/30 bg-[#0B1F3D]/85 p-6"
         >
+          {resetMessage && (
+            <div
+              role="status"
+              aria-live="polite"
+              className="border border-[#10B981]/40 bg-[#10B981]/10 px-3 py-2.5 text-xs text-[#F6EFE0]"
+            >
+              {resetMessage}
+            </div>
+          )}
+
           {error && (
             <div
               role="alert"
@@ -561,34 +638,75 @@ export function AccountPage({ onOpenBooking }: AccountPageProps) {
             </>
           )}
 
-          <div>
-            <label htmlFor="acc-email" className="block text-xs text-[#C7B897]">
-              Email Address *
-            </label>
-            <input
-              id="acc-email"
-              type="email"
-              required
-              value={email}
-              onChange={(e) => setEmail(e.target.value)}
-              className="mt-1 w-full rounded-sm border border-[#D4A857]/30 bg-[#06142B] px-3 py-2 text-sm text-[#F6EFE0]"
-            />
-          </div>
+          {authMode !== 'reset' && (
+            <div>
+              <label htmlFor="acc-email" className="block text-xs text-[#C7B897]">
+                Email Address *
+              </label>
+              <input
+                id="acc-email"
+                type="email"
+                required
+                value={email}
+                onChange={(e) => setEmail(e.target.value)}
+                className="mt-1 w-full rounded-sm border border-[#D4A857]/30 bg-[#06142B] px-3 py-2 text-sm text-[#F6EFE0]"
+              />
+            </div>
+          )}
 
-          <div>
-            <label htmlFor="acc-pw" className="block text-xs text-[#C7B897]">
-              Password {authMode === 'register' ? '(min 8 characters) *' : '*'}
-            </label>
-            <input
-              id="acc-pw"
-              type="password"
-              required
-              minLength={authMode === 'register' ? 8 : 1}
-              value={password}
-              onChange={(e) => setPassword(e.target.value)}
-              className="mt-1 w-full rounded-sm border border-[#D4A857]/30 bg-[#06142B] px-3 py-2 text-sm text-[#F6EFE0]"
-            />
-          </div>
+          {authMode !== 'forgot' && (
+            <div>
+              <div className="flex items-center justify-between gap-2">
+                <label htmlFor="acc-pw" className="block text-xs text-[#C7B897]">
+                  {authMode === 'reset'
+                    ? 'New Password (min 8 characters) *'
+                    : `Password ${authMode === 'register' ? '(min 8 characters) *' : '*'}`}
+                </label>
+                {authMode === 'login' && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setAuthMode('forgot');
+                      setError(null);
+                      setResetMessage(null);
+                      setPassword('');
+                    }}
+                    className="text-xs font-medium text-[#EED084] underline-offset-4 hover:underline"
+                  >
+                    Forgot password?
+                  </button>
+                )}
+              </div>
+              <input
+                id="acc-pw"
+                type="password"
+                required
+                minLength={authMode === 'register' || authMode === 'reset' ? 8 : 1}
+                value={password}
+                onChange={(e) => setPassword(e.target.value)}
+                autoComplete={authMode === 'login' ? 'current-password' : 'new-password'}
+                className="mt-1 w-full rounded-sm border border-[#D4A857]/30 bg-[#06142B] px-3 py-2 text-sm text-[#F6EFE0]"
+              />
+            </div>
+          )}
+
+          {authMode === 'reset' && (
+            <div>
+              <label htmlFor="acc-pw-confirm" className="block text-xs text-[#C7B897]">
+                Confirm New Password *
+              </label>
+              <input
+                id="acc-pw-confirm"
+                type="password"
+                required
+                minLength={8}
+                value={confirmNewPassword}
+                onChange={(e) => setConfirmNewPassword(e.target.value)}
+                autoComplete="new-password"
+                className="mt-1 w-full rounded-sm border border-[#D4A857]/30 bg-[#06142B] px-3 py-2 text-sm text-[#F6EFE0]"
+              />
+            </div>
+          )}
 
           {authMode === 'register' && (
             <label className="flex items-start gap-2 text-[11px] leading-relaxed text-[#C7B897]">
@@ -607,14 +725,35 @@ export function AccountPage({ onOpenBooking }: AccountPageProps) {
           <button
             type="submit"
             disabled={authBusy}
-            className="w-full rounded-sm bg-[#D4A857] px-5 py-3 text-xs font-semibold tracking-[0.1em] text-[#06142B] hover:bg-[#EED084] disabled:opacity-60"
+            className="min-h-[44px] w-full rounded-sm bg-[#D4A857] px-5 py-3 text-xs font-semibold tracking-[0.1em] text-[#06142B] hover:bg-[#EED084] disabled:opacity-60"
           >
             {authBusy
               ? 'PLEASE WAIT…'
               : authMode === 'register'
                 ? 'CREATE ACCOUNT'
-                : 'SIGN IN'}
+                : authMode === 'forgot'
+                  ? 'SEND RESET LINK'
+                  : authMode === 'reset'
+                    ? 'UPDATE PASSWORD'
+                    : 'SIGN IN'}
           </button>
+
+          {(authMode === 'forgot' || authMode === 'reset') && (
+            <button
+              type="button"
+              onClick={() => {
+                setAuthMode('login');
+                setResetToken('');
+                setPassword('');
+                setConfirmNewPassword('');
+                setError(null);
+                setResetMessage(null);
+              }}
+              className="min-h-[44px] w-full rounded-sm border border-[#D4A857]/30 px-4 py-2 text-xs font-medium text-[#EED084] hover:border-[#EED084]"
+            >
+              Back to Sign In
+            </button>
+          )}
         </form>
       </article>
     );

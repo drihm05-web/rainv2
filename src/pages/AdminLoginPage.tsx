@@ -95,7 +95,7 @@ export function AdminLoginPage() {
 
         {envManaged && !loading && (
           <p className="mt-2 text-xs leading-relaxed text-[#C7B897]">
-            Admin access is protected by the server environment password configuration.
+            Admin access is managed by your hosting environment&apos;s <span className="font-mono text-[#EED084]">ADMIN_PASSWORD</span> variable. To reset the admin password, update that secret in your deployment settings and redeploy.
           </p>
         )}
 

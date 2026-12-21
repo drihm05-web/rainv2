@@ -16,6 +16,7 @@ import type {
   HealedPhotoSubmission,
 } from './src/types/studio.ts';
 import {
+  fingerprintPasswordHash,
   generateEftReference,
   hashPassword,
   loadStore,
@@ -26,9 +27,11 @@ import {
   safeCsvCell,
   savePrivateUpload,
   savePublicMediaUpload,
+  signClientPasswordResetToken,
   signClientSessionToken,
   signFileToken,
   signSessionToken,
+  verifyClientPasswordResetToken,
   verifyClientSessionToken,
   verifyFileToken,
   verifyPassword,
@@ -1155,6 +1158,136 @@ async function startServer(): Promise<void> {
   app.post('/api/client/auth/logout', (_req, res) => {
     clearCookieHeader(res, CLIENT_SESSION_COOKIE_NAME);
     res.json({ ok: true });
+  });
+
+  // In-memory rate limits for password reset requests (protects Resend quota & prevents abuse)
+  const resetEmailCooldown = new Map<string, number>();
+  const resetIpHits = new Map<string, number[]>();
+
+  app.post('/api/client/auth/forgot-password', async (req, res) => {
+    if (!hasValidCsrfOrigin(req)) {
+      res.status(403).json({ error: 'Request origin verification failed.' });
+      return;
+    }
+    const email = String(req.body?.email || '').trim().toLowerCase().slice(0, 160);
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+      res.status(400).json({ error: 'Please enter a valid email address.' });
+      return;
+    }
+
+    const now = Date.now();
+    const rawIp = String(req.headers['x-forwarded-for'] || req.socket.remoteAddress || 'unknown')
+      .split(',')[0]
+      ?.trim() || 'unknown';
+    const recentIp = (resetIpHits.get(rawIp) || []).filter((ts) => now - ts < 15 * 60 * 1000);
+    if (recentIp.length >= 8) {
+      res.status(429).json({
+        error: 'Too many password reset requests. Please wait a few minutes and try again.',
+      });
+      return;
+    }
+    recentIp.push(now);
+    resetIpHits.set(rawIp, recentIp);
+
+    const lastEmailSent = resetEmailCooldown.get(email) || 0;
+    const neutralMessage =
+      'If an account exists for that email, we have sent a password reset link via email. Please check your inbox and spam folder.';
+    if (now - lastEmailSent < 60 * 1000) {
+      res.json({ ok: true, message: neutralMessage });
+      return;
+    }
+    resetEmailCooldown.set(email, now);
+
+    const account = loadStore().clientAccounts.find((c) => c.email === email);
+    if (account) {
+      const token = signClientPasswordResetToken({
+        clientId: account.id,
+        email: account.email,
+        passwordHash: account.passwordHash,
+      });
+      const baseUrl = getBaseUrl(req);
+      const resetUrl = `${baseUrl}/account?resetToken=${encodeURIComponent(token)}`;
+      await dispatchStudioNotification(getNotificationEnv(), {
+        event: 'password_reset',
+        reference: 'ACCOUNT-SECURITY',
+        toClientEmail: account.email,
+        subject: 'Reset Your RainSmiles Ink Password',
+        summary: `Hi ${account.firstName}, we received a request to reset the password for your RainSmiles Ink client account. Click the button below to choose a new password. This single-use link expires in 30 minutes.`,
+        nextSteps: [
+          'Click "Reset My Password" below to open the secure password form on RainSmiles Ink.',
+          'Choose a strong password that is at least 8 characters long.',
+          'If you did not request this email, you can safely ignore it — your password will remain unchanged.',
+        ],
+        trackingUrl: resetUrl,
+        ctaLabel: 'Reset My Password',
+      });
+    }
+
+    res.json({ ok: true, message: neutralMessage });
+  });
+
+  app.post('/api/client/auth/reset-password', async (req, res) => {
+    if (!hasValidCsrfOrigin(req)) {
+      res.status(403).json({ error: 'Request origin verification failed.' });
+      return;
+    }
+    const token = String(req.body?.token || '').trim();
+    const newPassword = String(req.body?.newPassword || '');
+    if (!token) {
+      res.status(400).json({ error: 'Password reset token is required.' });
+      return;
+    }
+    if (newPassword.length < 8 || newPassword.length > 128) {
+      res.status(400).json({ error: 'New password must be between 8 and 128 characters.' });
+      return;
+    }
+
+    const payload = verifyClientPasswordResetToken(token);
+    if (!payload) {
+      res.status(400).json({
+        error: 'This password reset link is invalid or has expired. Please request a new one.',
+      });
+      return;
+    }
+
+    try {
+      const updated = await mutateStore((state) => {
+        const account = state.clientAccounts.find(
+          (c) => c.id === payload.clientId && c.email === payload.email
+        );
+        if (!account) throw new Error('INVALID_TOKEN');
+        const currentFp = Buffer.from(fingerprintPasswordHash(account.passwordHash));
+        const tokenFp = Buffer.from(payload.pwfp);
+        if (currentFp.length !== tokenFp.length || !crypto.timingSafeEqual(currentFp, tokenFp)) {
+          throw new Error('INVALID_TOKEN');
+        }
+        const now = new Date().toISOString();
+        account.passwordHash = hashPassword(newPassword);
+        account.updatedAt = now;
+        state.auditLogs.unshift({
+          id: crypto.randomUUID(),
+          bookingId: null,
+          bookingReference: null,
+          actor: account.email,
+          action: 'client_password_reset',
+          details: 'Client reset account password via email reset link.',
+          createdAt: now,
+        });
+        return account;
+      });
+
+      const sessionToken = signClientSessionToken({ clientId: updated.id, email: updated.email });
+      setCookieHeader(res, CLIENT_SESSION_COOKIE_NAME, sessionToken, 60 * 60 * 24 * 14, true);
+      res.json({ authenticated: true, client: toClientProfile(updated) });
+    } catch (err) {
+      if (err instanceof Error && err.message === 'INVALID_TOKEN') {
+        res.status(400).json({
+          error: 'This password reset link has already been used or is no longer valid. Please request a new one.',
+        });
+        return;
+      }
+      res.status(500).json({ error: 'Unable to reset password right now.' });
+    }
   });
 
   const withDisclosureSignedUrls = (

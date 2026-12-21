@@ -17,6 +17,7 @@ import { useClientAuth } from '../context/ClientAuthContext.tsx';
 import { Link } from '../lib/router.tsx';
 import {
   fetchAvailableSlots,
+  requestClientPasswordReset,
   submitBookingRequest,
   type SubmitBookingRequestResponse,
 } from '../services/bookingApi.ts';
@@ -58,7 +59,8 @@ export function BookingModal({ open, onClose }: BookingModalProps) {
   const { showToast } = useToast();
 
   const [mode, setMode] = useState<'request' | 'track'>('request');
-  const [authMode, setAuthMode] = useState<'register' | 'login'>('register');
+  const [authMode, setAuthMode] = useState<'register' | 'login' | 'forgot'>('register');
+  const [resetMessage, setResetMessage] = useState<string | null>(null);
   const [step, setStep] = useState<1 | 2>(1);
   const [reference, setReference] = useState<string>(() => generateLocalReference());
 
@@ -190,6 +192,7 @@ export function BookingModal({ open, onClose }: BookingModalProps) {
   const handleClientAuth = async (e: FormEvent) => {
     e.preventDefault();
     setError(null);
+    setResetMessage(null);
     setAuthBusy(true);
     try {
       if (authMode === 'register') {
@@ -201,10 +204,18 @@ export function BookingModal({ open, onClose }: BookingModalProps) {
           dateOfBirth,
           password,
         });
-      } else {
+        setPassword('');
+      } else if (authMode === 'login') {
         await login(authEmail, password);
+        setPassword('');
+      } else {
+        const res = await requestClientPasswordReset(authEmail);
+        setResetMessage(
+          res.message ||
+            'If an account exists for that email, we have sent a password reset link via email.'
+        );
+        showToast('Password reset link requested — check your inbox.', 'success');
       }
-      setPassword('');
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Authentication failed.');
     } finally {
@@ -403,9 +414,10 @@ export function BookingModal({ open, onClose }: BookingModalProps) {
                 onClick={() => {
                   setAuthMode('login');
                   setError(null);
+                  setResetMessage(null);
                 }}
                 className={`rounded-sm py-1.5 font-medium ${
-                  authMode === 'login'
+                  authMode === 'login' || authMode === 'forgot'
                     ? 'bg-[#D4A857] text-[#06142B]'
                     : 'text-[#C7B897] hover:text-[#F6EFE0]'
                 }`}
@@ -413,6 +425,16 @@ export function BookingModal({ open, onClose }: BookingModalProps) {
                 Existing Client
               </button>
             </div>
+
+            {resetMessage && (
+              <div
+                role="status"
+                aria-live="polite"
+                className="border border-[#10B981]/40 bg-[#10B981]/10 px-3 py-2 text-xs text-[#F6EFE0]"
+              >
+                {resetMessage}
+              </div>
+            )}
 
             {error && (
               <div
@@ -499,32 +521,66 @@ export function BookingModal({ open, onClose }: BookingModalProps) {
               />
             </div>
 
-            <div>
-              <label htmlFor="bk-auth-pw" className="block text-[11px] text-[#C7B897]">
-                Password {authMode === 'register' ? '(min 8 characters) *' : '*'}
-              </label>
-              <input
-                id="bk-auth-pw"
-                type="password"
-                required
-                minLength={authMode === 'register' ? 8 : 1}
-                value={password}
-                onChange={(e) => setPassword(e.target.value)}
-                className="mt-1 w-full rounded-sm border border-[#D4A857]/30 bg-[#06142B] px-2.5 py-1.5 text-xs text-[#F6EFE0]"
-              />
-            </div>
+            {authMode !== 'forgot' && (
+              <div>
+                <div className="flex items-center justify-between gap-2">
+                  <label htmlFor="bk-auth-pw" className="block text-[11px] text-[#C7B897]">
+                    Password {authMode === 'register' ? '(min 8 characters) *' : '*'}
+                  </label>
+                  {authMode === 'login' && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setAuthMode('forgot');
+                        setError(null);
+                        setResetMessage(null);
+                        setPassword('');
+                      }}
+                      className="text-[11px] font-medium text-[#EED084] underline-offset-2 hover:underline"
+                    >
+                      Forgot password?
+                    </button>
+                  )}
+                </div>
+                <input
+                  id="bk-auth-pw"
+                  type="password"
+                  required
+                  minLength={authMode === 'register' ? 8 : 1}
+                  value={password}
+                  onChange={(e) => setPassword(e.target.value)}
+                  className="mt-1 w-full rounded-sm border border-[#D4A857]/30 bg-[#06142B] px-2.5 py-1.5 text-xs text-[#F6EFE0]"
+                />
+              </div>
+            )}
 
             <button
               type="submit"
               disabled={authBusy}
-              className="w-full rounded-sm bg-[#D4A857] px-4 py-2.5 text-xs font-semibold tracking-[0.08em] text-[#06142B] hover:bg-[#EED084] disabled:opacity-60"
+              className="min-h-[44px] w-full rounded-sm bg-[#D4A857] px-4 py-2.5 text-xs font-semibold tracking-[0.08em] text-[#06142B] hover:bg-[#EED084] disabled:opacity-60"
             >
               {authBusy
                 ? 'PLEASE WAIT…'
                 : authMode === 'register'
                   ? 'CREATE ACCOUNT & CONTINUE'
-                  : 'SIGN IN & CONTINUE'}
+                  : authMode === 'forgot'
+                    ? 'SEND RESET LINK'
+                    : 'SIGN IN & CONTINUE'}
             </button>
+
+            {authMode === 'forgot' && (
+              <button
+                type="button"
+                onClick={() => {
+                  setAuthMode('login');
+                  setError(null);
+                  setResetMessage(null);
+                }}
+                className="w-full py-1.5 text-[11px] font-medium text-[#EED084] hover:underline"
+              >
+                Back to Sign In
+              </button>
+            )}
           </form>
         ) : confirmation ? (
           <div className="space-y-4 py-2 text-center">

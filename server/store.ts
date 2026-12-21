@@ -346,6 +346,59 @@ export function verifyClientSessionToken(
   }
 }
 
+// Single-use password reset tokens bound to the user's current passwordHash fingerprint
+export interface ClientPasswordResetPayload {
+  clientId: string;
+  email: string;
+  pwfp: string;
+  exp: number;
+}
+
+export function fingerprintPasswordHash(passwordHash: string): string {
+  return crypto.createHash('sha256').update(passwordHash).digest('hex').slice(0, 16);
+}
+
+export function signClientPasswordResetToken(
+  payload: { clientId: string; email: string; passwordHash: string },
+  ttlMinutes = 30
+): string {
+  const fullPayload: ClientPasswordResetPayload = {
+    clientId: payload.clientId,
+    email: payload.email.toLowerCase(),
+    pwfp: fingerprintPasswordHash(payload.passwordHash),
+    exp: Date.now() + ttlMinutes * 60 * 1000,
+  };
+  const encoded = base64UrlEncode(JSON.stringify(fullPayload));
+  const sig = base64UrlEncode(
+    crypto.createHmac('sha256', SESSION_SECRET).update(`reset:${encoded}`).digest()
+  );
+  return `${encoded}.${sig}`;
+}
+
+export function verifyClientPasswordResetToken(
+  token: string | undefined | null
+): ClientPasswordResetPayload | null {
+  if (!token) return null;
+  const parts = token.split('.');
+  if (parts.length !== 2) return null;
+  const [encoded, sig] = parts;
+  if (!encoded || !sig) return null;
+  const expectedSig = base64UrlEncode(
+    crypto.createHmac('sha256', SESSION_SECRET).update(`reset:${encoded}`).digest()
+  );
+  const a = Buffer.from(sig);
+  const b = Buffer.from(expectedSig);
+  if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) return null;
+  try {
+    const parsed = JSON.parse(base64UrlDecode(encoded)) as ClientPasswordResetPayload;
+    if (!parsed.exp || Date.now() > parsed.exp) return null;
+    if (!parsed.clientId || !parsed.email || !parsed.pwfp) return null;
+    return parsed;
+  } catch {
+    return null;
+  }
+}
+
 export type PrivateBucket =
   | 'proofs-of-payment'
   | 'booking-references'

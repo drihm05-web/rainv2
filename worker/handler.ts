@@ -301,6 +301,67 @@ async function verifyClientSessionToken(
   }
 }
 
+interface ClientPasswordResetPayload {
+  clientId: string;
+  email: string;
+  pwfp: string;
+  exp: number;
+}
+
+async function fingerprintEdgePasswordHash(passwordHash: string): Promise<string> {
+  const digest = await crypto.subtle.digest('SHA-256', ENCODER.encode(passwordHash));
+  return Array.from(new Uint8Array(digest))
+    .map((b) => b.toString(16).padStart(2, '0'))
+    .join('')
+    .slice(0, 16);
+}
+
+async function signEdgePasswordResetToken(
+  env: CloudflareEnv,
+  clientId: string,
+  email: string,
+  passwordHash: string,
+  ttlMinutes = 30
+): Promise<string> {
+  const payload: ClientPasswordResetPayload = {
+    clientId,
+    email: email.toLowerCase(),
+    pwfp: await fingerprintEdgePasswordHash(passwordHash),
+    exp: Date.now() + ttlMinutes * 60 * 1000,
+  };
+  const encoded = bytesToBase64Url(ENCODER.encode(JSON.stringify(payload)));
+  const secret = await getSessionSecret(env);
+  const sig = await hmacSign(secret, `reset:${encoded}`);
+  return `${encoded}.${sig}`;
+}
+
+async function verifyEdgePasswordResetToken(
+  env: CloudflareEnv,
+  token: string | null | undefined
+): Promise<ClientPasswordResetPayload | null> {
+  if (!token) return null;
+  const parts = token.split('.');
+  if (parts.length !== 2) return null;
+  const [encoded, sig] = parts;
+  if (!encoded || !sig) return null;
+  const secret = await getSessionSecret(env);
+  const expected = await hmacSign(secret, `reset:${encoded}`);
+  if (!timingSafeEqualStr(sig, expected)) return null;
+  try {
+    const parsed = JSON.parse(
+      DECODER.decode(base64UrlToBytes(encoded))
+    ) as ClientPasswordResetPayload;
+    if (!parsed.exp || Date.now() > parsed.exp) return null;
+    if (!parsed.clientId || !parsed.email || !parsed.pwfp) return null;
+    return parsed;
+  } catch {
+    return null;
+  }
+}
+
+const edgeResetEmailCooldown = new Map<string, number>();
+const edgeResetIpHits = new Map<string, number[]>();
+
 async function hashEdgePassword(password: string): Promise<string> {
   const saltBytes = new Uint8Array(16);
   crypto.getRandomValues(saltBytes);
@@ -535,6 +596,72 @@ async function saveEdgeClient(env: CloudflareEnv, client: StoredEdgeClient): Pro
   if (!savedInDb && hasSupabaseService(env)) {
     throw new Error('Could not persist client account in Supabase.');
   }
+}
+
+async function updateEdgeClientPasswordHash(
+  env: CloudflareEnv,
+  client: StoredEdgeClient,
+  nextPasswordHash: string
+): Promise<StoredEdgeClient> {
+  const updated: StoredEdgeClient = { ...client, passwordHash: nextPasswordHash };
+  let persisted = false;
+  if (hasSupabaseService(env)) {
+    const patchRes = await fetch(
+      sbUrl(env, `/rest/v1/client_accounts?id=eq.${encodeURIComponent(client.id)}`),
+      {
+        method: 'PATCH',
+        headers: supabaseHeaders(env, { Prefer: 'return=minimal' }),
+        body: JSON.stringify({ password_hash: nextPasswordHash }),
+      }
+    ).catch(() => null);
+    if (patchRes && patchRes.ok) {
+      persisted = true;
+    } else {
+      const sysRes = await fetch(sbUrl(env, '/rest/v1/audit_logs'), {
+        method: 'POST',
+        headers: supabaseHeaders(env, { Prefer: 'return=minimal' }),
+        body: JSON.stringify({
+          booking_id: null,
+          booking_reference: null,
+          actor: '__sys_client__',
+          action: 'sys_client_account',
+          details: JSON.stringify(updated),
+        }),
+      }).catch(() => null);
+      if (sysRes && sysRes.ok) persisted = true;
+    }
+    await fetch(sbUrl(env, '/rest/v1/audit_logs'), {
+      method: 'POST',
+      headers: supabaseHeaders(env, { Prefer: 'return=minimal' }),
+      body: JSON.stringify({
+        booking_id: null,
+        booking_reference: null,
+        actor: client.email,
+        action: 'client_password_reset',
+        details: 'Client reset account password via email reset link.',
+      }),
+    }).catch(() => {});
+  }
+  if (env.PROFILE_CACHE) {
+    const cachedRaw = await env.PROFILE_CACHE.get(CLIENT_ACCOUNTS_KV_KEY).catch(() => null);
+    if (cachedRaw) {
+      try {
+        const list = JSON.parse(cachedRaw) as StoredEdgeClient[];
+        const idx = list.findIndex((c) => c.id === client.id || c.email === client.email);
+        if (idx >= 0) {
+          list[idx] = updated;
+          await env.PROFILE_CACHE.put(CLIENT_ACCOUNTS_KV_KEY, JSON.stringify(list));
+          persisted = true;
+        }
+      } catch {
+        // ignore invalid KV cache
+      }
+    }
+  }
+  if (!persisted && hasSupabaseService(env)) {
+    throw new Error('Could not update client password in Supabase.');
+  }
+  return updated;
 }
 
 async function resolveDisclosureSignedUrls(
@@ -2149,6 +2276,126 @@ async function handleApiInner(
   if (pathname === '/api/client/auth/logout' && request.method === 'POST') {
     return jsonResponse({ ok: true }, 200, {
       'Set-Cookie': makeCookie(CLIENT_SESSION_COOKIE_NAME, '', 0),
+    });
+  }
+
+  if (pathname === '/api/client/auth/forgot-password' && request.method === 'POST') {
+    if (!hasValidCsrfOrigin(request)) {
+      return jsonResponse({ error: 'Request origin verification failed.' }, 403);
+    }
+    const body = (await request.json().catch(() => ({}))) as { email?: string };
+    const email = String(body.email || '').trim().toLowerCase().slice(0, 160);
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+      return jsonResponse({ error: 'Please enter a valid email address.' }, 400);
+    }
+
+    const now = Date.now();
+    const rawIp =
+      (request.headers.get('cf-connecting-ip') ||
+        request.headers.get('x-forwarded-for') ||
+        'unknown')
+        .split(',')[0]
+        ?.trim() || 'unknown';
+    const recentIp = (edgeResetIpHits.get(rawIp) || []).filter((ts) => now - ts < 15 * 60 * 1000);
+    if (recentIp.length >= 8) {
+      return jsonResponse(
+        { error: 'Too many password reset requests. Please wait a few minutes and try again.' },
+        429
+      );
+    }
+    recentIp.push(now);
+    edgeResetIpHits.set(rawIp, recentIp);
+
+    const neutralMessage =
+      'If an account exists for that email, we have sent a password reset link via email. Please check your inbox and spam folder.';
+    const lastSent = edgeResetEmailCooldown.get(email) || 0;
+    if (now - lastSent < 60 * 1000) {
+      return jsonResponse({ ok: true, message: neutralMessage });
+    }
+    edgeResetEmailCooldown.set(email, now);
+
+    const clients = await readEdgeClients(env);
+    const found = clients.find((c) => c.email === email);
+    if (found) {
+      const token = await signEdgePasswordResetToken(
+        env,
+        found.id,
+        found.email,
+        found.passwordHash
+      );
+      const resetUrl = `${url.origin}/account?resetToken=${encodeURIComponent(token)}`;
+      await dispatchStudioNotification(env, {
+        event: 'password_reset',
+        reference: 'ACCOUNT-SECURITY',
+        toClientEmail: found.email,
+        subject: 'Reset Your RainSmiles Ink Password',
+        summary: `Hi ${found.firstName}, we received a request to reset the password for your RainSmiles Ink client account. Click the button below to choose a new password. This single-use link expires in 30 minutes.`,
+        nextSteps: [
+          'Click "Reset My Password" below to open the secure password form on RainSmiles Ink.',
+          'Choose a strong password that is at least 8 characters long.',
+          'If you did not request this email, you can safely ignore it — your password will remain unchanged.',
+        ],
+        trackingUrl: resetUrl,
+        ctaLabel: 'Reset My Password',
+      });
+    }
+
+    return jsonResponse({ ok: true, message: neutralMessage });
+  }
+
+  if (pathname === '/api/client/auth/reset-password' && request.method === 'POST') {
+    if (!hasValidCsrfOrigin(request)) {
+      return jsonResponse({ error: 'Request origin verification failed.' }, 403);
+    }
+    const body = (await request.json().catch(() => ({}))) as {
+      token?: string;
+      newPassword?: string;
+    };
+    const token = String(body.token || '').trim();
+    const newPassword = String(body.newPassword || '');
+    if (!token) {
+      return jsonResponse({ error: 'Password reset token is required.' }, 400);
+    }
+    if (newPassword.length < 8 || newPassword.length > 128) {
+      return jsonResponse({ error: 'New password must be between 8 and 128 characters.' }, 400);
+    }
+    const payload = await verifyEdgePasswordResetToken(env, token);
+    if (!payload) {
+      return jsonResponse(
+        { error: 'This password reset link is invalid or has expired. Please request a new one.' },
+        400
+      );
+    }
+    const clients = await readEdgeClients(env);
+    const found = clients.find(
+      (c) => c.id === payload.clientId && c.email === payload.email
+    );
+    if (!found) {
+      return jsonResponse(
+        {
+          error:
+            'This password reset link has already been used or is no longer valid. Please request a new one.',
+        },
+        400
+      );
+    }
+    const currentFp = await fingerprintEdgePasswordHash(found.passwordHash);
+    if (!timingSafeEqualStr(payload.pwfp, currentFp)) {
+      return jsonResponse(
+        {
+          error:
+            'This password reset link has already been used or is no longer valid. Please request a new one.',
+        },
+        400
+      );
+    }
+
+    const nextHash = await hashEdgePassword(newPassword);
+    const updated = await updateEdgeClientPasswordHash(env, found, nextHash);
+    const sessionToken = await signClientSessionToken(env, updated.id, updated.email);
+    const { passwordHash: _omit, ...profile } = updated;
+    return jsonResponse({ authenticated: true, client: profile }, 200, {
+      'Set-Cookie': makeCookie(CLIENT_SESSION_COOKIE_NAME, sessionToken, 60 * 60 * 24 * 14),
     });
   }
 
