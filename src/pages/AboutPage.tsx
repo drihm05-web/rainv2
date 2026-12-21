@@ -1,6 +1,7 @@
 import { ArrowRight } from 'lucide-react';
-import { BUSINESS_CONFIG } from '../config/business.ts';
+import { BUSINESS_CONFIG, resolveFastImageSrc } from '../config/business.ts';
 import { useCms } from '../context/CmsContext.tsx';
+import { Link } from '../lib/router.tsx';
 import type { CmsContent } from '../types/cms.ts';
 import { AdSlot } from '../components/AdSlot.tsx';
 
@@ -18,27 +19,32 @@ export function AboutPreviewContent({
       {/* Matching Hero Framing with Editable Background + Artist Portrait */}
       <section className="relative overflow-hidden border-b border-[#D4A857]/25 bg-[#06142B]">
         <div className="absolute inset-0">
-          {about.heroBackgroundUrl ? (
-            about.heroMediaType === 'video' ? (
-              <video
-                key={about.heroBackgroundUrl}
-                poster={about.heroPosterUrl || undefined}
-                autoPlay
-                loop
-                muted
-                playsInline
-                preload="metadata"
-                className="h-full w-full object-cover object-[50%_28%] opacity-55"
-              >
-                <source src={about.heroBackgroundUrl} />
-              </video>
-            ) : (
+          {(() => {
+            const heroBg = resolveFastImageSrc(about.heroBackgroundUrl);
+            if (!heroBg) return null;
+            if (about.heroMediaType === 'video') {
+              return (
+                <video
+                  key={heroBg}
+                  poster={resolveFastImageSrc(about.heroPosterUrl) || undefined}
+                  autoPlay
+                  loop
+                  muted
+                  playsInline
+                  preload="metadata"
+                  className="h-full w-full object-cover object-[50%_28%] opacity-55"
+                >
+                  <source src={heroBg} />
+                </video>
+              );
+            }
+            return (
               <picture className="block h-full w-full">
-                {about.heroBackgroundUrl.toLowerCase().endsWith('.webp') && (
-                  <source srcSet={about.heroBackgroundUrl} type="image/webp" />
+                {heroBg.toLowerCase().endsWith('.webp') && (
+                  <source srcSet={heroBg} type="image/webp" />
                 )}
                 <img
-                  src={about.heroBackgroundUrl}
+                  src={heroBg}
                   alt="RainSmiles Ink studio background"
                   loading="eager"
                   decoding="async"
@@ -46,8 +52,8 @@ export function AboutPreviewContent({
                   className="h-full w-full object-cover object-[50%_28%] opacity-55"
                 />
               </picture>
-            )
-          ) : null}
+            );
+          })()}
           <div aria-hidden="true" className="hero-scrim-layered absolute inset-0" />
           <div aria-hidden="true" className="hero-warm-rim absolute inset-0" />
         </div>
@@ -86,8 +92,10 @@ export function AboutPreviewContent({
               <div className="relative aspect-[4/5] w-full overflow-hidden bg-[#06142B]">
                 {about.artistImageUrl ? (
                   <img
-                    src={about.artistImageUrl}
+                    src={resolveFastImageSrc(about.artistImageUrl)}
                     alt={about.artistImageAlt}
+                    width={580}
+                    height={725}
                     decoding="async"
                     referrerPolicy="no-referrer"
                     className="h-full w-full object-cover object-top"
@@ -249,13 +257,13 @@ export function AboutPreviewContent({
                   BOOK A STORY-DRIVEN SESSION
                 </button>
               )}
-              <a
-                href="/#portfolio"
-                className="inline-flex items-center gap-1.5 text-sm font-medium text-[#EED084] hover:text-[#F6EFE0]"
+              <Link
+                to="/#portfolio"
+                className="inline-flex min-h-[44px] items-center gap-1.5 text-sm font-medium text-[#EED084] hover:text-[#F6EFE0]"
               >
                 Explore Portfolio
                 <ArrowRight className="h-4 w-4" aria-hidden="true" />
-              </a>
+              </Link>
             </div>
           </section>
         )}

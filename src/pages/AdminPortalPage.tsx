@@ -2224,9 +2224,13 @@ export function AdminPortalPage() {
           role="dialog"
           aria-modal="true"
           aria-label="Confirm Booking Deletion"
-          className="fixed inset-0 z-50 flex items-end justify-center bg-black/75 p-0 backdrop-blur-sm sm:items-center sm:p-4"
+          className="fixed inset-0 z-50 flex items-end justify-center overscroll-contain bg-black/75 p-0 sm:items-center sm:p-4 md:backdrop-blur-sm"
+          onClick={() => !actionBusy && setConfirmDeleteBooking(null)}
         >
-          <div className="animate-sheet-up w-full max-w-md rounded-t-lg border border-[#F43F5E]/45 bg-[#0B1F3D] p-6 pb-[calc(1.5rem+env(safe-area-inset-bottom,0px))] text-xs text-[#F6EFE0] shadow-2xl sm:rounded-none sm:pb-6">
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="animate-sheet-up max-h-[88svh] w-full max-w-md overflow-y-auto overscroll-contain rounded-t-lg border border-[#F43F5E]/45 bg-[#0B1F3D] p-6 pb-[calc(1.5rem+env(safe-area-inset-bottom,0px))] text-xs text-[#F6EFE0] shadow-2xl sm:rounded-none sm:pb-6"
+          >
             <h3 className="font-display text-lg font-semibold text-[#F43F5E]">
               Delete Booking {confirmDeleteBooking.reference}?
             </h3>

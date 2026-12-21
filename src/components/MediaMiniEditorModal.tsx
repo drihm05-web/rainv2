@@ -176,6 +176,16 @@ export function MediaMiniEditorModal({
     }
   }, [file, isPdf, onConfirm]);
 
+  // Lock background scroll while editor modal is open
+  useEffect(() => {
+    if (!file || isPdf) return;
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+    return () => {
+      document.body.style.overflow = prevOverflow;
+    };
+  }, [file, isPdf]);
+
   // Manage local object URL & reset controls on file change
   useEffect(() => {
     if (!file || isPdf) {
@@ -667,9 +677,9 @@ export function MediaMiniEditorModal({
       aria-modal="true"
       aria-label={title || (isVideo ? 'Video Trim & Poster Editor' : 'Image Crop & Adjust Editor')}
       data-native-cursor="true"
-      className="fixed inset-0 z-[70] flex items-end justify-center bg-black/80 p-0 backdrop-blur-sm sm:items-center sm:p-5"
+      className="fixed inset-0 z-[70] flex items-end justify-center overscroll-contain bg-black/82 p-0 sm:items-center sm:p-5 md:backdrop-blur-sm"
     >
-      <div className="animate-sheet-up flex max-h-[92dvh] w-full max-w-4xl flex-col overflow-hidden rounded-t-lg border border-[#D4A857]/45 bg-[#0B1F3D] pb-[env(safe-area-inset-bottom,0px)] text-[#F6EFE0] shadow-[0_28px_80px_rgba(0,0,0,0.8)] sm:max-h-[94dvh] sm:rounded-none sm:pb-0">
+      <div className="animate-sheet-up flex max-h-[90svh] w-full max-w-4xl flex-col overflow-hidden rounded-t-lg border border-[#D4A857]/45 bg-[#0B1F3D] pb-[env(safe-area-inset-bottom,0px)] text-[#F6EFE0] shadow-[0_28px_80px_rgba(0,0,0,0.8)] sm:max-h-[92svh] sm:rounded-none sm:pb-0">
         {/* Header */}
         <div className="flex items-center justify-between border-b border-[#D4A857]/25 bg-[#051024] px-5 py-3.5">
           <div>
@@ -715,7 +725,7 @@ export function MediaMiniEditorModal({
         )}
 
         {/* Body */}
-        <div className="grid flex-1 gap-5 overflow-y-auto p-5 lg:grid-cols-12">
+        <div className="grid min-h-0 flex-1 gap-5 overflow-y-auto overscroll-contain p-5 lg:grid-cols-12">
           {/* Preview Pane */}
           <div className="flex flex-col items-center justify-center border border-[#D4A857]/25 bg-[#051024] p-3 lg:col-span-8">
             {isVideo ? (

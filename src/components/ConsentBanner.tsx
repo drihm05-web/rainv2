@@ -36,7 +36,7 @@ export function ConsentBanner({ footerVisible = false }: { footerVisible?: boole
       role="region"
       aria-label="Cookie and POPIA privacy preferences"
       aria-hidden={footerVisible || undefined}
-      className={`animate-sheet-up fixed bottom-[calc(8.25rem+env(safe-area-inset-bottom,0px))] left-3 right-3 z-40 mx-auto max-w-md rounded-t-md border border-[#D4A857]/30 bg-[#0B1F3D]/95 p-3.5 text-[#F6EFE0] shadow-2xl backdrop-blur-md transition-opacity duration-200 sm:bottom-5 sm:left-5 sm:right-auto sm:rounded-sm sm:p-4 ${
+      className={`animate-sheet-up fixed bottom-[calc(8.25rem+env(safe-area-inset-bottom,0px))] left-3 right-3 z-40 mx-auto max-w-md rounded-t-md border border-[#D4A857]/30 bg-[#0B1F3D]/98 p-3.5 text-[#F6EFE0] shadow-2xl transition-opacity duration-200 sm:bottom-5 sm:left-5 sm:right-auto sm:rounded-sm sm:p-4 md:bg-[#0B1F3D]/95 md:backdrop-blur-md ${
         footerVisible ? 'pointer-events-none opacity-0' : 'opacity-100'
       }`}
       data-native-cursor="true"

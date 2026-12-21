@@ -39,13 +39,19 @@ export function RouterProvider({ children }: { children: ReactNode }) {
 
   const navigate = useCallback((to: string, opts?: { replace?: boolean }) => {
     const target = normalizePath(to);
+    const hashIdx = to.indexOf('#');
+    const hashId = hashIdx >= 0 ? to.slice(hashIdx + 1) : '';
     if (typeof window !== 'undefined') {
       if (opts?.replace) {
         window.history.replaceState({}, '', to);
       } else {
         window.history.pushState({}, '', to);
       }
-      if (!to.includes('#')) {
+      if (hashId) {
+        window.setTimeout(() => {
+          document.getElementById(hashId)?.scrollIntoView({ behavior: 'smooth' });
+        }, 60);
+      } else {
         window.scrollTo({ top: 0, behavior: 'auto' });
       }
     }

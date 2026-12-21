@@ -26,16 +26,16 @@
 }
 
 html {
-  scroll-behavior: smooth;
   scroll-padding-top: 5.5rem;
   background-color: #06142B;
   font-family: var(--font-sans);
+  overflow-x: clip;
 }
 
 body {
   background-color: #06142B;
   color: #F6EFE0;
-  overflow-x: hidden;
+  overflow-x: clip;
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
 }

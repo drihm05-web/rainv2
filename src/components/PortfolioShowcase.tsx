@@ -23,11 +23,16 @@ export function PortfolioShowcase({ onBookStyle }: { onBookStyle?: () => void })
 
   useEffect(() => {
     if (!selected) return;
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') setSelected(null);
     };
     window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
+    return () => {
+      document.body.style.overflow = prevOverflow;
+      window.removeEventListener('keydown', onKey);
+    };
   }, [selected]);
 
   const categories = cms.portfolioCategories.length > 0 ? cms.portfolioCategories : ['Main'];
@@ -55,7 +60,7 @@ export function PortfolioShowcase({ onBookStyle }: { onBookStyle?: () => void })
               role="tab"
               aria-selected={activeCategory === cat}
               onClick={() => setActiveCategory(cat)}
-              className={`rounded-sm border px-3.5 py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
+              className={`rounded-sm border px-3.5 py-2 text-xs font-medium transition-colors whitespace-nowrap shrink-0 min-h-[40px] ${
                 activeCategory === cat
                   ? 'border-[#EED084] bg-[#D4A857]/20 text-[#EED084]'
                   : 'border-[#D4A857]/25 bg-[#0B1F3D]/60 text-[#C7B897] hover:text-[#F6EFE0]'
@@ -78,7 +83,7 @@ export function PortfolioShowcase({ onBookStyle }: { onBookStyle?: () => void })
               <button
                 type="button"
                 onClick={() => setSelected(item)}
-                className="group relative block h-[340px] w-full overflow-hidden border border-[#D4A857]/25 bg-[#0B1F3D] text-left transition-colors hover:border-[#EED084]/70"
+                className="group relative block h-[320px] sm:h-[340px] w-full touch-pan-y select-none overflow-hidden border border-[#D4A857]/25 bg-[#0B1F3D] text-left transition-colors hover:border-[#EED084]/70"
               >
                 {item.imageUrl && !imgErrors[item.id] ? (
                   <img
@@ -88,18 +93,19 @@ export function PortfolioShowcase({ onBookStyle }: { onBookStyle?: () => void })
                     height={800}
                     loading="lazy"
                     decoding="async"
+                    draggable={false}
                     referrerPolicy="no-referrer"
                     onError={() => setImgErrors((p) => ({ ...p, [item.id]: true }))}
-                    className="h-full w-full object-cover transition-transform duration-500 ease-out group-hover:scale-[1.03]"
+                    className="h-full w-full object-cover transition-transform duration-500 ease-out [@media(hover:hover)]:group-hover:scale-[1.03]"
                   />
                 ) : (
                   <div className="flex h-full items-center justify-center p-6 text-center font-display text-lg text-[#EED084]">
                     {item.title}
                   </div>
                 )}
-                <div className="absolute inset-0 bg-gradient-to-t from-[#06142B]/90 via-[#06142B]/20 to-transparent" />
+                <div className="pointer-events-none absolute inset-0 bg-gradient-to-t from-[#06142B]/90 via-[#06142B]/20 to-transparent" />
                 <GoldCornerFrame className="m-2.5" />
-                <div className="absolute inset-x-0 bottom-0 p-4">
+                <div className="pointer-events-none absolute inset-x-0 bottom-0 p-4">
                   <h3 className="font-display text-base font-semibold text-[#F6EFE0]">{item.title}</h3>
                   <p className="mt-0.5 text-xs text-[#C7B897]">
                     {item.category} · Artist: {item.artist}
@@ -111,48 +117,48 @@ export function PortfolioShowcase({ onBookStyle }: { onBookStyle?: () => void })
         </div>
       )}
 
-      {/* Fullscreen Lightbox */}
+      {/* Fullscreen Lightbox with locked background scroll and stable svh sizing */}
       {selected && (
         <div
           role="dialog"
           aria-modal="true"
           aria-label={selected.title}
           data-native-cursor="true"
-          className="fixed inset-0 z-50 flex items-end justify-center bg-[#030A17]/95 p-0 backdrop-blur-sm sm:items-center sm:p-8"
+          className="fixed inset-0 z-50 flex items-end justify-center overscroll-contain bg-[#030A17]/95 p-0 sm:items-center sm:p-6 md:backdrop-blur-sm"
           onClick={() => setSelected(null)}
         >
           <div
-            className="animate-sheet-up relative grid max-h-[92dvh] w-full max-w-4xl overflow-y-auto rounded-t-lg border border-[#D4A857]/40 bg-[#0B1F3D] pb-[env(safe-area-inset-bottom,0px)] sm:rounded-none sm:pb-0 md:grid-cols-12"
+            className="animate-sheet-up relative flex max-h-[88svh] w-full max-w-4xl flex-col overflow-hidden rounded-t-lg border border-[#D4A857]/40 bg-[#0B1F3D] sm:max-h-[86svh] sm:rounded-none md:grid md:grid-cols-12"
             onClick={(e) => e.stopPropagation()}
           >
             <button
               type="button"
               onClick={() => setSelected(null)}
               aria-label="Close lightbox"
-              className="absolute right-3 top-3 z-10 flex h-11 w-11 min-h-[44px] min-w-[44px] items-center justify-center rounded-sm border border-[#D4A857]/40 bg-[#06142B]/85 text-[#F6EFE0] transition-colors hover:border-[#EED084] hover:text-[#EED084]"
+              className="absolute right-3 top-3 z-20 flex h-11 w-11 min-h-[44px] min-w-[44px] items-center justify-center rounded-sm border border-[#D4A857]/45 bg-[#06142B]/90 text-[#F6EFE0] transition-colors hover:border-[#EED084] hover:text-[#EED084]"
             >
               <X className="h-4 w-4" />
             </button>
 
-            <div className="bg-[#06142B] md:col-span-7">
+            <div className="shrink-0 overflow-hidden bg-[#06142B] aspect-[4/3] max-h-[38svh] w-full md:aspect-auto md:max-h-[86svh] md:h-full md:col-span-7">
               {selected.imageUrl ? (
                 <img
                   src={resolveFastImageSrc(selected.imageUrl)}
                   alt={selected.alt}
                   decoding="async"
                   referrerPolicy="no-referrer"
-                  className="h-full max-h-[70vh] w-full object-cover"
+                  className="h-full w-full object-cover"
                 />
               ) : (
-                <div className="flex min-h-[260px] h-full items-center justify-center p-8 text-center font-display text-xl text-[#EED084]">
+                <div className="flex min-h-[220px] h-full items-center justify-center p-8 text-center font-display text-xl text-[#EED084]">
                   {selected.title}
                 </div>
               )}
             </div>
 
-            <div className="flex flex-col justify-between p-6 sm:p-8 md:col-span-5">
+            <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain p-5 pb-[calc(1.5rem+env(safe-area-inset-bottom,0px))] sm:p-7 md:col-span-5 md:flex md:max-h-[86svh] md:flex-col md:justify-between md:p-8">
               <div>
-                <p className="text-xs font-medium tracking-[0.14em] text-[#D4A857]">
+                <p className="pr-10 text-xs font-medium tracking-[0.14em] text-[#D4A857]">
                   {(selected.category || 'Main').toUpperCase()}
                 </p>
                 <h3 className="mt-2 font-display text-2xl font-semibold text-[#F6EFE0]">
@@ -186,7 +192,7 @@ export function PortfolioShowcase({ onBookStyle }: { onBookStyle?: () => void })
                     setSelected(null);
                     onBookStyle();
                   }}
-                  className="mt-8 w-full rounded-sm bg-[#D4A857] px-4 py-3 text-xs font-semibold tracking-[0.1em] text-[#06142B] transition-colors hover:bg-[#EED084]"
+                  className="mt-7 w-full min-h-[44px] shrink-0 rounded-sm bg-[#D4A857] px-4 py-3 text-xs font-semibold tracking-[0.1em] text-[#06142B] transition-colors hover:bg-[#EED084]"
                 >
                   BOOK A SIMILAR SESSION
                 </button>

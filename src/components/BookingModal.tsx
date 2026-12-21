@@ -288,7 +288,7 @@ export function BookingModal({ open, onClose }: BookingModalProps) {
       aria-modal="false"
       aria-label="Request Tattoo Quote & Booking"
       data-native-cursor="true"
-      className="animate-sheet-up fixed inset-x-0 bottom-0 z-50 flex max-h-[90dvh] w-full flex-col overflow-hidden rounded-t-lg border border-[#D4A857]/45 bg-[#0B1F3D]/98 pb-[env(safe-area-inset-bottom,0px)] text-[#F6EFE0] shadow-[0_24px_60px_rgba(0,0,0,0.75)] backdrop-blur-md sm:inset-x-auto sm:bottom-6 sm:right-6 sm:max-h-[88dvh] sm:w-[calc(100vw-2rem)] sm:max-w-[420px] sm:rounded-sm sm:pb-0"
+      className="animate-sheet-up fixed inset-x-0 bottom-0 z-50 flex max-h-[88svh] w-full flex-col overflow-hidden rounded-t-lg border border-[#D4A857]/45 bg-[#0B1F3D] pb-[env(safe-area-inset-bottom,0px)] text-[#F6EFE0] shadow-[0_24px_60px_rgba(0,0,0,0.75)] sm:inset-x-auto sm:bottom-6 sm:right-6 sm:max-h-[86svh] sm:w-[calc(100vw-2rem)] sm:max-w-[420px] sm:rounded-sm sm:bg-[#0B1F3D]/98 sm:pb-0 md:backdrop-blur-md"
     >
       {/* Header */}
       <div className="flex items-center justify-between border-b border-[#D4A857]/25 px-5 py-2.5">
@@ -338,7 +338,7 @@ export function BookingModal({ open, onClose }: BookingModalProps) {
       </div>
 
       {/* Body */}
-      <div className="overflow-y-auto px-5 py-4">
+      <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-5 py-4">
         {mode === 'track' ? (
           <div className="space-y-4">
             <p className="text-xs leading-relaxed text-[#C7B897]">

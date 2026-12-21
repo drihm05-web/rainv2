@@ -1,5 +1,5 @@
 import { ArrowRight } from 'lucide-react';
-import { BUSINESS_CONFIG } from '../config/business.ts';
+import { BUSINESS_CONFIG, resolveFastImageSrc } from '../config/business.ts';
 import { useCms } from '../context/CmsContext.tsx';
 import { Link } from '../lib/router.tsx';
 import { AdSlot } from '../components/AdSlot.tsx';
@@ -91,9 +91,12 @@ export function AftercarePage({ onOpenBooking }: { onOpenBooking: () => void }) 
                   <div className="aspect-[4/3] w-full overflow-hidden bg-[#06142B]">
                     {item.imageUrl ? (
                       <img
-                        src={item.imageUrl}
+                        src={resolveFastImageSrc(item.imageUrl)}
                         alt={item.alt}
+                        width={600}
+                        height={450}
                         loading="lazy"
+                        decoding="async"
                         referrerPolicy="no-referrer"
                         className="h-full w-full object-cover"
                       />

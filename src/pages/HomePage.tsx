@@ -89,7 +89,7 @@ export function HomePage({ profile, profileLoading, onOpenBooking }: HomePagePro
           <div aria-hidden="true" className="hero-warm-rim absolute inset-0" />
         </div>
 
-        <div className="relative mx-auto flex min-h-[clamp(560px,84dvh,780px)] max-w-7xl flex-col justify-center px-4 py-14 sm:min-h-[clamp(560px,82dvh,760px)] sm:px-6 sm:py-16 lg:min-h-[clamp(560px,80dvh,760px)] lg:px-8 lg:py-20">
+        <div className="relative mx-auto flex min-h-[clamp(540px,80svh,760px)] max-w-7xl flex-col justify-center px-4 py-14 sm:min-h-[clamp(560px,80svh,760px)] sm:px-6 sm:py-16 lg:min-h-[clamp(560px,78svh,760px)] lg:px-8 lg:py-20">
           <div className="max-w-xl">
             <HeroLogoTattooIntro />
 
@@ -121,7 +121,7 @@ export function HomePage({ profile, profileLoading, onOpenBooking }: HomePagePro
               </button>
               <Link
                 to="/track"
-                className="inline-flex min-h-[44px] items-center justify-center rounded-sm border border-[#D4A857]/60 bg-[#06142B]/70 px-6 py-3 text-xs font-semibold tracking-[0.08em] text-[#F6EFE0] backdrop-blur-sm transition-colors hover:border-[#EED084] hover:text-[#EED084] whitespace-nowrap shrink-0"
+                className="inline-flex min-h-[44px] items-center justify-center rounded-sm border border-[#D4A857]/60 bg-[#06142B]/80 px-6 py-3 text-xs font-semibold tracking-[0.08em] text-[#F6EFE0] transition-colors hover:border-[#EED084] hover:text-[#EED084] md:bg-[#06142B]/70 md:backdrop-blur-sm whitespace-nowrap shrink-0"
               >
                 TRACK QUOTE
               </Link>

@@ -61,35 +61,53 @@ export function TattooCursor() {
       );
     };
 
+    const scheduleTick = () => {
+      if (!rafId) {
+        rafId = window.requestAnimationFrame(tick);
+      }
+    };
+
     const onMove = (e: PointerEvent) => {
       if (e.pointerType !== 'mouse') return;
+      if (!isInside) {
+        currX = e.clientX;
+        currY = e.clientY;
+      }
       isInside = true;
       targetX = e.clientX;
       targetY = e.clientY;
       isYielding = shouldYield(e.target);
+      scheduleTick();
     };
 
     const onDown = (e: PointerEvent) => {
       if (e.pointerType !== 'mouse') return;
       isPressed = true;
+      scheduleTick();
       if (!shouldYield(e.target)) {
         window.setTimeout(() => {
           isPressed = false;
+          scheduleTick();
         }, 120);
       }
     };
 
     const onUp = () => {
       isPressed = false;
+      scheduleTick();
     };
 
     const onLeave = () => {
       isInside = false;
+      if (cursorRef.current) {
+        cursorRef.current.style.opacity = '0';
+      }
     };
 
     const tick = () => {
-      currX += (targetX - currX) * 0.35;
-      currY += (targetY - currY) * 0.35;
+      rafId = 0;
+      currX += (targetX - currX) * 0.38;
+      currY += (targetY - currY) * 0.38;
 
       const el = cursorRef.current;
       if (el) {
@@ -98,17 +116,25 @@ export function TattooCursor() {
         el.style.transform = `translate3d(${currX + buzzX}px, ${currY + buzzY}px, 0) rotate(${isPressed ? '-16deg' : '-24deg'})`;
         el.style.opacity = isInside && !isYielding ? '1' : '0';
       }
-      rafId = window.requestAnimationFrame(tick);
+
+      const settled =
+        Math.abs(targetX - currX) < 0.25 &&
+        Math.abs(targetY - currY) < 0.25 &&
+        !isPressed;
+      if (!settled && isInside) {
+        rafId = window.requestAnimationFrame(tick);
+      } else if (el && isInside && !isYielding) {
+        el.style.transform = `translate3d(${targetX}px, ${targetY}px, 0) rotate(-24deg)`;
+      }
     };
 
     window.addEventListener('pointermove', onMove, { passive: true });
     window.addEventListener('pointerdown', onDown, { passive: true });
     window.addEventListener('pointerup', onUp, { passive: true });
     document.addEventListener('pointerleave', onLeave);
-    rafId = window.requestAnimationFrame(tick);
 
     return () => {
-      window.cancelAnimationFrame(rafId);
+      if (rafId) window.cancelAnimationFrame(rafId);
       window.removeEventListener('pointermove', onMove);
       window.removeEventListener('pointerdown', onDown);
       window.removeEventListener('pointerup', onUp);

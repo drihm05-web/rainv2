@@ -180,7 +180,7 @@ function AppShell() {
   };
 
   return (
-    <div className="flex min-h-[100dvh] flex-col bg-[#06142B] text-[#F6EFE0]">
+    <div className="flex min-h-[100svh] flex-col bg-[#06142B] text-[#F6EFE0]">
       {hasFinePointer && (
         <Suspense fallback={null}>
           <TattooCursor />
@@ -191,7 +191,7 @@ function AppShell() {
       <main className="flex-1 pb-[calc(6.5rem+env(safe-area-inset-bottom,0px))] sm:pb-20">
         <Suspense
           fallback={
-            <div className="flex min-h-[50dvh] items-center justify-center text-sm text-[#C7B897]">
+            <div className="flex min-h-[50svh] items-center justify-center text-sm text-[#C7B897]">
               Loading…
             </div>
           }

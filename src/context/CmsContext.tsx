@@ -65,9 +65,18 @@ export function CmsProvider({ children }: { children: ReactNode }) {
     }
   }, []);
 
+  const [hasInitialSsrCms] = useState<boolean>(() => readInjectedCms() !== null);
+
   useEffect(() => {
-    refreshCms();
-  }, [refreshCms]);
+    if (!hasInitialSsrCms) {
+      refreshCms();
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      refreshCms();
+    }, 4000);
+    return () => window.clearTimeout(timer);
+  }, [hasInitialSsrCms, refreshCms]);
 
   return (
     <CmsContext.Provider value={{ cms, loading, setCmsLocal: setCms, refreshCms }}>

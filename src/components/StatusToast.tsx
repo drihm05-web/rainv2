@@ -88,10 +88,10 @@ export function ToastProvider({ children }: { children: ReactNode }) {
             key={toast.id}
             role="status"
             data-native-cursor="true"
-            className={`animate-sheet-up pointer-events-auto flex items-center justify-between gap-3 rounded-t-md border px-4 py-3 text-xs text-[#F6EFE0] shadow-[0_18px_48px_rgba(0,0,0,0.65)] backdrop-blur-md sm:rounded-sm ${
+            className={`animate-sheet-up pointer-events-auto flex items-center justify-between gap-3 rounded-t-md border px-4 py-3 text-xs text-[#F6EFE0] shadow-[0_18px_48px_rgba(0,0,0,0.65)] md:backdrop-blur-md sm:rounded-sm ${
               toast.tone === 'success'
-                ? 'border-[#10B981]/55 bg-[#0B1F3D]/95'
-                : 'border-[#D4A857]/50 bg-[#0B1F3D]/95'
+                ? 'border-[#10B981]/55 bg-[#0B1F3D]/98 md:bg-[#0B1F3D]/95'
+                : 'border-[#D4A857]/50 bg-[#0B1F3D]/98 md:bg-[#0B1F3D]/95'
             }`}
           >
             <div className="flex min-w-0 items-start gap-2.5">
@@ -124,7 +124,7 @@ export function ToastProvider({ children }: { children: ReactNode }) {
             key={toast.id}
             role="alert"
             data-native-cursor="true"
-            className="animate-sheet-up pointer-events-auto flex items-center justify-between gap-3 rounded-t-md border border-[#F43F5E]/60 bg-[#0B1F3D]/95 px-4 py-3 text-xs text-[#F6EFE0] shadow-[0_18px_48px_rgba(0,0,0,0.65)] backdrop-blur-md sm:rounded-sm"
+            className="animate-sheet-up pointer-events-auto flex items-center justify-between gap-3 rounded-t-md border border-[#F43F5E]/60 bg-[#0B1F3D]/98 px-4 py-3 text-xs text-[#F6EFE0] shadow-[0_18px_48px_rgba(0,0,0,0.65)] md:bg-[#0B1F3D]/95 md:backdrop-blur-md sm:rounded-sm"
           >
             <div className="flex min-w-0 items-start gap-2.5">
               <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-[#F43F5E]" aria-hidden="true" />

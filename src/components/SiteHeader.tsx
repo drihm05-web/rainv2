@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Menu, User, X } from 'lucide-react';
 import { BUSINESS_CONFIG } from '../config/business.ts';
 import { useClientAuth } from '../context/ClientAuthContext.tsx';
@@ -21,8 +21,21 @@ export function SiteHeader({ onOpenBooking }: SiteHeaderProps) {
   const { client } = useClientAuth();
   const [menuOpen, setMenuOpen] = useState(false);
 
+  useEffect(() => {
+    setMenuOpen(false);
+  }, [pathname]);
+
+  useEffect(() => {
+    if (!menuOpen) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setMenuOpen(false);
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [menuOpen]);
+
   return (
-    <header className="sticky top-0 z-30 border-b border-[#D4A857]/20 bg-[#06142B]/90 backdrop-blur-md">
+    <header className="sticky top-0 z-30 border-b border-[#D4A857]/20 bg-[#06142B]/96 md:bg-[#06142B]/90 md:backdrop-blur-md">
       <div className="mx-auto flex h-16 max-w-7xl items-center justify-between gap-8 px-4 sm:px-6 lg:px-8">
         {/* Zone 1: Brand Mark using original RainSmiles Ink logo */}
         <Link
@@ -103,7 +116,7 @@ export function SiteHeader({ onOpenBooking }: SiteHeaderProps) {
 
       {/* Mobile Navigation Drawer */}
       {menuOpen && (
-        <div className="border-t border-[#D4A857]/20 bg-[#0B1F3D] px-4 py-4 md:hidden">
+        <div className="max-h-[calc(100svh-4rem)] overflow-y-auto overscroll-contain border-t border-[#D4A857]/20 bg-[#0B1F3D] px-4 py-4 pb-[calc(1rem+env(safe-area-inset-bottom,0px))] md:hidden">
           <nav aria-label="Mobile Navigation" className="flex flex-col space-y-1">
             {NAV_LINKS.map((link) => (
               <Link

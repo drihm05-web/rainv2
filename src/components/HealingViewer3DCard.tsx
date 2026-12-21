@@ -946,7 +946,7 @@ export function HealingViewer3DCard({
       </nav>
 
       {/* Bottom centered compact glass scrubber card */}
-      <div className="absolute bottom-4 left-1/2 z-10 w-[min(600px,calc(100%-24px))] -translate-x-1/2 rounded-xl border border-[#D4A857]/30 bg-[#06142B]/86 px-4 py-3 shadow-[0_14px_40px_rgba(0,0,0,0.45)] backdrop-blur-md sm:bottom-5">
+      <div className="absolute bottom-4 left-1/2 z-10 w-[min(600px,calc(100%-24px))] -translate-x-1/2 rounded-xl border border-[#D4A857]/30 bg-[#06142B]/94 px-4 py-3 shadow-[0_14px_40px_rgba(0,0,0,0.45)] sm:bottom-5 md:bg-[#06142B]/86 md:backdrop-blur-md">
         <div className="flex items-start gap-3">
           <button
             type="button"

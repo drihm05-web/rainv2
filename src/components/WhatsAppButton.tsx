@@ -129,7 +129,7 @@ export function WhatsAppButton({
       <span
         role="status"
         aria-live="polite"
-        className={`pointer-events-none absolute right-[calc(100%+0.625rem)] whitespace-nowrap rounded-sm border border-[#D4A857]/45 bg-[#06142B]/95 px-3 py-1.5 text-[11px] font-medium tracking-[0.04em] text-[#EED084] shadow-[0_10px_28px_rgba(0,0,0,0.55)] backdrop-blur-md transition-all duration-200 ${
+        className={`pointer-events-none absolute right-[calc(100%+0.625rem)] whitespace-nowrap rounded-sm border border-[#D4A857]/45 bg-[#06142B]/96 px-3 py-1.5 text-[11px] font-medium tracking-[0.04em] text-[#EED084] shadow-[0_10px_28px_rgba(0,0,0,0.55)] transition-all duration-200 md:backdrop-blur-md ${
           opening
             ? 'translate-x-0 opacity-100'
             : 'hidden translate-x-1 opacity-0 sm:block sm:group-hover:translate-x-0 sm:group-hover:opacity-100 sm:group-focus-within:translate-x-0 sm:group-focus-within:opacity-100'
@@ -158,7 +158,7 @@ export function WhatsAppButton({
         aria-hidden={footerVisible || undefined}
         tabIndex={footerVisible ? -1 : undefined}
         data-native-cursor="true"
-        className={`relative inline-flex h-12 w-12 min-h-[48px] min-w-[48px] items-center justify-center rounded-full border border-[#D4A857]/80 bg-[#06142B]/95 text-[#EED084] shadow-[0_12px_32px_rgba(0,0,0,0.55),0_0_0_1px_rgba(238,208,132,0.16)] backdrop-blur-md transition-transform duration-200 will-change-transform hover:border-[#EED084] hover:bg-[#0B1F3D] hover:scale-[1.05] active:scale-[0.94] focus-visible:outline-[#EED084] ${
+        className={`relative inline-flex h-12 w-12 min-h-[48px] min-w-[48px] items-center justify-center rounded-full border border-[#D4A857]/80 bg-[#06142B]/96 text-[#EED084] shadow-[0_12px_32px_rgba(0,0,0,0.55),0_0_0_1px_rgba(238,208,132,0.16)] transition-transform duration-200 will-change-transform hover:border-[#EED084] hover:bg-[#0B1F3D] hover:scale-[1.05] active:scale-[0.94] focus-visible:outline-[#EED084] md:backdrop-blur-md ${
           opening ? 'scale-[0.95] border-[#EED084] bg-[#0B1F3D]' : ''
         }`}
       >
