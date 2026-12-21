@@ -486,6 +486,12 @@ async function startServer(): Promise<void> {
     res.redirect(301, '/.well-known/security.txt');
   });
 
+  app.get(['/google2732ca571baafba4.html', '/sitemap.xml/google2732ca571baafba4.html'], (_req, res) => {
+    res.setHeader('Content-Type', 'text/html; charset=utf-8');
+    res.setHeader('Cache-Control', 'public, max-age=3600');
+    res.status(200).send('google-site-verification: google2732ca571baafba4.html');
+  });
+
   // Permanent 301 redirect for removed /styles route (prevents soft-404s and preserves SEO)
   app.get('/styles', (_req, res) => {
     res.redirect(301, '/#portfolio');

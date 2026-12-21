@@ -1634,6 +1634,23 @@ async function handleEdgeRequestInner(
     return Response.redirect(`${baseUrl}/.well-known/security.txt`, 301);
   }
 
+  if (
+    (pathname === '/google2732ca571baafba4.html' ||
+      pathname === '/sitemap.xml/google2732ca571baafba4.html') &&
+    isReadMethod
+  ) {
+    return new Response(
+      request.method === 'HEAD' ? null : 'google-site-verification: google2732ca571baafba4.html',
+      {
+        status: 200,
+        headers: {
+          'Content-Type': 'text/html; charset=utf-8',
+          'Cache-Control': 'public, max-age=3600',
+        },
+      }
+    );
+  }
+
   // Permanent 301 redirect for removed /styles route
   if (pathname === '/styles' && isReadMethod) {
     return Response.redirect(`${baseUrl}/#portfolio`, 301);

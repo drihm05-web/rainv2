@@ -44,9 +44,9 @@ export const BUSINESS_CONFIG = {
     'Emotional storytelling through ink',
   ],
   platforms: [
-    { name: 'Instagram', handle: '@rainsmilesink', url: 'https://www.instagram.com/' },
+    { name: 'Instagram', handle: '@rainsmilesink', url: 'https://www.instagram.com/p/DgLlpmbjtT4/' },
     { name: 'TikTok', handle: '@rainsmilesink', url: 'https://www.tiktok.com/' },
-    { name: 'YouTube', handle: 'RainSmiles Ink', url: 'https://www.youtube.com/' },
+    { name: 'YouTube', handle: '@smilesforgedinpain', url: 'https://www.youtube.com/@smilesforgedinpain' },
   ],
   bookingPolicy: {
     depositPercent: 50,
