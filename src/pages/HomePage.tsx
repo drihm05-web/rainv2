@@ -6,6 +6,7 @@ import { Link } from '../lib/router.tsx';
 import { GoogleRatingStrip } from '../components/GoogleRatingStrip.tsx';
 import { PortfolioShowcase } from '../components/PortfolioShowcase.tsx';
 import { AdSlot } from '../components/AdSlot.tsx';
+import { HeroLogoTattooIntro } from '../components/HeroLogoTattooIntro.tsx';
 
 interface HomePageProps {
   profile: GoogleBusinessProfileData | null;
@@ -75,23 +76,7 @@ export function HomePage({ profile, profileLoading, onOpenBooking }: HomePagePro
 
         <div className="relative mx-auto flex min-h-[clamp(560px,84dvh,780px)] max-w-7xl flex-col justify-center px-4 py-14 sm:min-h-[clamp(560px,82dvh,760px)] sm:px-6 sm:py-16 lg:min-h-[clamp(560px,80dvh,760px)] lg:px-8 lg:py-20">
           <div className="max-w-xl">
-            <div className="animate-fade-up mb-6 flex justify-start">
-              <div className="relative h-32 w-48 sm:h-44 sm:w-64 lg:h-48 lg:w-68">
-                <picture className="block h-full w-full">
-                  <source
-                    srcSet="/assets/rainsmiles-flower-icon-272.webp 1x, /assets/rainsmiles-flower-icon-544.webp 2x"
-                    type="image/webp"
-                  />
-                  <img
-                    src="/assets/rainsmiles-flower-icon.png"
-                    alt={`${BUSINESS_CONFIG.brandName} emblem`}
-                    width={544}
-                    height={393}
-                    className="h-full w-full object-contain object-left"
-                  />
-                </picture>
-              </div>
-            </div>
+            <HeroLogoTattooIntro />
 
             <h1 className="animate-brush-reveal font-display text-3xl font-bold tracking-[0.06em] text-[#EED084] drop-shadow-[0_2px_18px_rgba(6,20,43,0.85)] sm:text-5xl lg:text-[3.5rem] lg:leading-[1.08]">
               <span className="gold-text-gradient">{BUSINESS_CONFIG.brandName.toUpperCase()}</span>
