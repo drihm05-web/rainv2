@@ -1,11 +1,5 @@
 import { createContext, useCallback, useContext, useEffect, useState, type ReactNode } from 'react';
-import {
-  fetchClientAuthStatus,
-  loginClientAccount,
-  logoutClientAccount,
-  registerClientAccount,
-  type ClientRegisterPayload,
-} from '../services/bookingApi.ts';
+import type { ClientRegisterPayload } from '../services/bookingApi.ts';
 import type { ClientAccountProfile } from '../types/studio.ts';
 
 interface ClientAuthContextValue {
@@ -25,6 +19,7 @@ export function ClientAuthProvider({ children }: { children: ReactNode }) {
 
   const refresh = useCallback(async () => {
     try {
+      const { fetchClientAuthStatus } = await import('../services/bookingApi.ts');
       const status = await fetchClientAuthStatus();
       setClient(status.authenticated ? status.client : null);
     } catch {
@@ -35,10 +30,27 @@ export function ClientAuthProvider({ children }: { children: ReactNode }) {
   }, []);
 
   useEffect(() => {
-    refresh();
+    const isAccountRoute =
+      typeof window !== 'undefined' && window.location.pathname.startsWith('/account');
+    if (isAccountRoute) {
+      void refresh();
+      return;
+    }
+
+    // Defer non-critical auth status check until after first paint on public pages
+    if (typeof window !== 'undefined' && 'requestIdleCallback' in window) {
+      const handle = (window as unknown as { requestIdleCallback: (cb: () => void, opts: { timeout: number }) => number })
+        .requestIdleCallback(() => void refresh(), { timeout: 3000 });
+      return () => {
+        (window as unknown as { cancelIdleCallback: (id: number) => void }).cancelIdleCallback(handle);
+      };
+    }
+    const timer = globalThis.setTimeout(() => void refresh(), 1500);
+    return () => globalThis.clearTimeout(timer);
   }, [refresh]);
 
   const register = useCallback(async (payload: ClientRegisterPayload) => {
+    const { registerClientAccount } = await import('../services/bookingApi.ts');
     const res = await registerClientAccount(payload);
     if (!res.client) throw new Error('Account could not be created.');
     setClient(res.client);
@@ -46,6 +58,7 @@ export function ClientAuthProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const login = useCallback(async (email: string, password: string) => {
+    const { loginClientAccount } = await import('../services/bookingApi.ts');
     const res = await loginClientAccount(email, password);
     if (!res.client) throw new Error('Sign in failed.');
     setClient(res.client);
@@ -53,6 +66,7 @@ export function ClientAuthProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const logout = useCallback(async () => {
+    const { logoutClientAccount } = await import('../services/bookingApi.ts');
     await logoutClientAccount();
     setClient(null);
   }, []);

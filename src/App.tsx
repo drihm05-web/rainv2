@@ -111,15 +111,33 @@ function AppShell() {
 
   useEffect(() => {
     let active = true;
-    fetchBusinessData()
-      .then((data) => {
-        if (active) setProfile(data);
-      })
-      .finally(() => {
-        if (active) setProfileLoading(false);
-      });
+    let cancelIdle: (() => void) | null = null;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+
+    const runFetch = () => {
+      fetchBusinessData()
+        .then((data) => {
+          if (active) setProfile(data);
+        })
+        .finally(() => {
+          if (active) setProfileLoading(false);
+        });
+    };
+
+    if (typeof window !== 'undefined' && 'requestIdleCallback' in window) {
+      const handle = (window as unknown as { requestIdleCallback: (cb: () => void, opts: { timeout: number }) => number })
+        .requestIdleCallback(runFetch, { timeout: 2500 });
+      cancelIdle = () => {
+        (window as unknown as { cancelIdleCallback: (id: number) => void }).cancelIdleCallback(handle);
+      };
+    } else {
+      timer = setTimeout(runFetch, 1200);
+    }
+
     return () => {
       active = false;
+      if (cancelIdle) cancelIdle();
+      if (timer !== null) clearTimeout(timer);
     };
   }, []);
 

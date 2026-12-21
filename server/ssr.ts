@@ -277,11 +277,15 @@ export function getRouteMeta(pathname: string, cms?: CmsContent | null): RouteMe
           ? cms?.home?.heroPosterUrl
           : cms?.home?.heroBackgroundUrl || STUDIO_ASSETS.heroSession;
       const heroImageResolved = resolveFastImageSrc(heroImageRaw);
-      const isDefaultHero = heroImageResolved === STUDIO_ASSETS.heroSession;
-      const heroBgHtml = isSafeAssetSrc(heroImageResolved)
+      const safeHeroSrc =
+        heroImageResolved && !heroImageResolved.startsWith('data:')
+          ? heroImageResolved
+          : STUDIO_ASSETS.heroSession;
+      const isDefaultHero = safeHeroSrc === STUDIO_ASSETS.heroSession;
+      const heroBgHtml = isSafeAssetSrc(safeHeroSrc)
         ? isDefaultHero
           ? `<picture><source srcset="${STUDIO_ASSETS.heroSessionMobile} 768w, ${STUDIO_ASSETS.heroSession} 1376w" sizes="100vw" type="image/webp" /><img src="${STUDIO_ASSETS.heroSession}" alt="RainSmiles tattooing a custom piece inside the private studio in Midrand" width="1376" height="768" loading="eager" decoding="async" fetchpriority="high" referrerpolicy="no-referrer" class="rsi-ssr-hero-bg" /></picture>`
-          : `<img src="${escapeHtml(heroImageResolved)}" alt="RainSmiles tattooing a custom piece inside the private studio in Midrand" width="1376" height="768" loading="eager" decoding="async" fetchpriority="high" referrerpolicy="no-referrer" class="rsi-ssr-hero-bg" />`
+          : `<img src="${escapeHtml(safeHeroSrc)}" alt="RainSmiles tattooing a custom piece inside the private studio in Midrand" width="1376" height="768" loading="eager" decoding="async" fetchpriority="high" referrerpolicy="no-referrer" class="rsi-ssr-hero-bg" />`
         : '';
       const heroSubtitle =
         cms?.home?.heroSubtitle ||
@@ -302,7 +306,7 @@ export function getRouteMeta(pathname: string, cms?: CmsContent | null): RouteMe
               <div class="rsi-ssr-hero-copy">
                 <picture>
                   <source srcset="/assets/rainsmiles-flower-icon-272.webp 1x, /assets/rainsmiles-flower-icon-544.webp 2x" type="image/webp" />
-                  <img src="/assets/rainsmiles-flower-icon.png" alt="${escapeHtml(BUSINESS_CONFIG.brandName)} emblem" width="544" height="393" class="rsi-ssr-emblem" />
+                  <img src="/assets/rainsmiles-flower-icon.png" alt="${escapeHtml(BUSINESS_CONFIG.brandName)} emblem" width="310" height="224" class="rsi-ssr-emblem" />
                 </picture>
                 <h1 class="rsi-ssr-h1">${escapeHtml(BUSINESS_CONFIG.brandName)}</h1>
                 <div class="rsi-ssr-tagline">
@@ -643,6 +647,40 @@ function serializeJsonForScript(value: unknown): string {
     .replace(/\u2029/g, '\\u2029');
 }
 
+export function pruneCmsForSsr(cms?: CmsContent | null): CmsContent | null {
+  if (!cms || typeof cms !== 'object') return null;
+  const isOversizedData = (str?: string | null) =>
+    Boolean(str && (str.startsWith('data:') || str.length > 512));
+
+  return {
+    ...cms,
+    home: {
+      ...cms.home,
+      heroBackgroundUrl: isOversizedData(cms.home?.heroBackgroundUrl)
+        ? STUDIO_ASSETS.heroSession
+        : cms.home?.heroBackgroundUrl,
+      heroPosterUrl: isOversizedData(cms.home?.heroPosterUrl)
+        ? STUDIO_ASSETS.heroSession
+        : cms.home?.heroPosterUrl,
+    },
+    portfolioItems: Array.isArray(cms.portfolioItems)
+      ? cms.portfolioItems.map((item, idx) => ({
+          ...item,
+          imageUrl: isOversizedData(item.imageUrl)
+            ? BUSINESS_CONFIG.portfolioItems[idx % BUSINESS_CONFIG.portfolioItems.length]?.image ||
+              STUDIO_ASSETS.finelineFlorals
+            : item.imageUrl,
+        }))
+      : [],
+    healedGallery: Array.isArray(cms.healedGallery)
+      ? cms.healedGallery.map((item) => ({
+          ...item,
+          imageUrl: isOversizedData(item.imageUrl) ? '' : item.imageUrl,
+        }))
+      : [],
+  };
+}
+
 export function injectSsrHtml(
   template: string,
   pathname: string,
@@ -664,10 +702,14 @@ export function injectSsrHtml(
       (cms?.home?.heroMediaType === 'video' ? cms?.home?.heroPosterUrl : cms?.home?.heroBackgroundUrl) ||
         STUDIO_ASSETS.heroSession
     );
-    if (heroCandidate === STUDIO_ASSETS.heroSession) {
+    const safeHeroPreload =
+      heroCandidate && !heroCandidate.startsWith('data:')
+        ? heroCandidate
+        : STUDIO_ASSETS.heroSession;
+    if (safeHeroPreload === STUDIO_ASSETS.heroSession) {
       heroPreloadTag = `<link rel="preload" as="image" imagesrcset="${STUDIO_ASSETS.heroSessionMobile} 768w, ${STUDIO_ASSETS.heroSession} 1376w" imagesizes="100vw" fetchpriority="high" />`;
-    } else if (isSafeAssetSrc(heroCandidate)) {
-      heroPreloadTag = `<link rel="preload" as="image" href="${escapeHtml(heroCandidate)}" fetchpriority="high" />`;
+    } else if (isSafeAssetSrc(safeHeroPreload)) {
+      heroPreloadTag = `<link rel="preload" as="image" href="${escapeHtml(safeHeroPreload)}" fetchpriority="high" />`;
     }
   }
   const mainInner = isHome
@@ -675,9 +717,10 @@ export function injectSsrHtml(
     : `<div class="rsi-ssr-section">${meta.bodyHtml}</div>`;
   const bodyContent = `<div class="rsi-ssr">${buildNavHtml()}<main class="rsi-ssr-main">${mainInner}</main>${buildFooterHtml()}</div>`;
   const shouldEmbedCms = options?.embedCmsSnapshot !== false;
+  const prunedCms = shouldEmbedCms && cms && typeof cms === 'object' ? pruneCmsForSsr(cms) : null;
   const cmsScriptTag =
-    shouldEmbedCms && cms && typeof cms === 'object'
-      ? `<script id="__rsi_cms_data__" type="application/json">${serializeJsonForScript(cms)}</script>`
+    prunedCms && typeof prunedCms === 'object'
+      ? `<script id="__rsi_cms_data__" type="application/json">${serializeJsonForScript(prunedCms)}</script>`
       : '';
 
   return template

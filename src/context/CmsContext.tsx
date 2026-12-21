@@ -75,23 +75,33 @@ export function CmsProvider({ children }: { children: ReactNode }) {
   const [hasInitialSsrCms] = useState<boolean>(() => readInjectedCms() !== null);
 
   useEffect(() => {
-    if (!hasInitialSsrCms) {
-      let retryTimer: number | null = null;
+    let cancelIdle: (() => void) | null = null;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+
+    const runRevalidate = () => {
       fetchLatestCms().then((ok) => {
-        if (!ok) {
-          retryTimer = window.setTimeout(() => {
+        if (!ok && !hasInitialSsrCms) {
+          timer = setTimeout(() => {
             void fetchLatestCms();
           }, 1500);
         }
       });
-      return () => {
-        if (retryTimer !== null) window.clearTimeout(retryTimer);
+    };
+
+    if (typeof window !== 'undefined' && 'requestIdleCallback' in window) {
+      const handle = (window as unknown as { requestIdleCallback: (cb: () => void, opts: { timeout: number }) => number })
+        .requestIdleCallback(runRevalidate, { timeout: hasInitialSsrCms ? 2500 : 800 });
+      cancelIdle = () => {
+        (window as unknown as { cancelIdleCallback: (id: number) => void }).cancelIdleCallback(handle);
       };
+    } else {
+      timer = setTimeout(runRevalidate, hasInitialSsrCms ? 1200 : 300);
     }
-    const timer = window.setTimeout(() => {
-      void fetchLatestCms();
-    }, 4000);
-    return () => window.clearTimeout(timer);
+
+    return () => {
+      if (cancelIdle) cancelIdle();
+      if (timer !== null) clearTimeout(timer);
+    };
   }, [hasInitialSsrCms, fetchLatestCms]);
 
   return (

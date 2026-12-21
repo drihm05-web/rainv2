@@ -1,7 +1,6 @@
 import { useEffect, useState } from 'react';
 import { X } from 'lucide-react';
 import { Link } from '../lib/router.tsx';
-import { saveConsentPreference } from '../services/bookingApi.ts';
 
 const STORAGE_KEY = 'rsi_ui_consent_dismissed';
 
@@ -28,7 +27,12 @@ export function ConsentBanner({ footerVisible = false }: { footerVisible?: boole
       // ignore storage errors
     }
     setVisible(false);
-    await saveConsentPreference(level);
+    void fetch('/api/consent', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      credentials: 'same-origin',
+      body: JSON.stringify({ level }),
+    }).catch(() => {});
   };
 
   return (
