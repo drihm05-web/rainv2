@@ -429,10 +429,10 @@ async function startServer(): Promise<void> {
   app.use('/api/admin/cms', express.json({ limit: '10mb' }));
   app.use('/api', express.json({ limit: '1mb' }));
 
-  // --- PUBLIC API: Batched Edge-Cached CMS Content (zero client polling) ---
+  // --- PUBLIC API: CMS Content (no-store so admin edits & removals appear immediately) ---
   app.get('/api/cms', (_req, res) => {
     const state = loadStore();
-    res.setHeader('Cache-Control', 'public, max-age=60, s-maxage=3600');
+    res.setHeader('Cache-Control', 'no-store');
     res.json(state.cms);
   });
 
@@ -465,7 +465,10 @@ async function startServer(): Promise<void> {
   app.put('/api/admin/cms', requireAdmin, async (req, res) => {
     const session = (req as Request & { adminSession?: SessionPayload }).adminSession!;
     try {
-      const sanitized = sanitizeCmsContent(req.body);
+      const sanitized = sanitizeCmsContent({
+        ...(req.body && typeof req.body === 'object' ? req.body : {}),
+        updatedAt: new Date().toISOString(),
+      });
       await mutateStore((state) => {
         state.cms = sanitized;
         state.auditLogs.unshift({
@@ -598,10 +601,7 @@ async function startServer(): Promise<void> {
       !state.cms.scheduling.availableDays.includes(dayOfWeek) ||
       state.cms.scheduling.blackoutDates.includes(date);
 
-    const slotTimes =
-      state.cms.scheduling.slotTimes.length > 0
-        ? state.cms.scheduling.slotTimes
-        : [...BUSINESS_CONFIG.slotSchedule];
+    const slotTimes = state.cms.scheduling.slotTimes;
 
     const slots = slotTimes.map((time) => {
       if (isClosedDay) {
@@ -660,10 +660,7 @@ async function startServer(): Promise<void> {
         res.status(400).json({ error: 'Please select a valid appointment date.' });
         return;
       }
-      const allowedSlots =
-        stateSnapshot.cms.scheduling.slotTimes.length > 0
-          ? stateSnapshot.cms.scheduling.slotTimes
-          : [...BUSINESS_CONFIG.slotSchedule];
+      const allowedSlots = stateSnapshot.cms.scheduling.slotTimes;
       if (!allowedSlots.includes(slotTime)) {
         res.status(400).json({ error: 'Please select an available studio time slot.' });
         return;
@@ -1964,6 +1961,65 @@ async function startServer(): Promise<void> {
       state.disclosures = state.disclosures.filter((d) => d.id !== req.params.id);
     });
     res.json({ ok: true });
+  });
+
+  // --- ADMIN API: Delete Booking (clears test bookings & frees slot) ---
+  app.delete('/api/admin/bookings/:id', requireAdmin, async (req, res) => {
+    const session = (req as Request & { adminSession?: SessionPayload }).adminSession!;
+    try {
+      const deleted = await mutateStore((state) => {
+        const idx = state.bookings.findIndex((b) => b.id === req.params.id);
+        if (idx === -1) throw new Error('NOT_FOUND');
+        const booking = state.bookings[idx]!;
+        const removeFile = (
+          bucket: 'proofs-of-payment' | 'booking-references' | 'final-receipts' | 'disclosures',
+          meta?: { storedName?: string } | null
+        ) => {
+          if (!meta?.storedName) return;
+          const p = resolvePrivateFilePath(bucket, meta.storedName);
+          if (p && fs.existsSync(p)) {
+            try {
+              fs.unlinkSync(p);
+            } catch {
+              // ignore file unlink failure
+            }
+          }
+        };
+        removeFile('proofs-of-payment', booking.proofOfPayment);
+        removeFile('booking-references', booking.referencePhoto);
+        removeFile('final-receipts', booking.finalBalanceReceipt);
+
+        state.disclosures = state.disclosures.filter((d) => {
+          const matches =
+            d.bookingId === booking.id ||
+            d.bookingReference.toLowerCase() === booking.reference.toLowerCase();
+          if (matches) {
+            removeFile('disclosures', d.signatureImageMeta);
+            removeFile('disclosures', d.signedDocumentMeta);
+          }
+          return !matches;
+        });
+
+        state.bookings.splice(idx, 1);
+        state.auditLogs.unshift({
+          id: crypto.randomUUID(),
+          bookingId: null,
+          bookingReference: booking.reference,
+          actor: session.email,
+          action: 'booking_deleted',
+          details: `Deleted booking ${booking.reference} (${booking.clientName}, ${booking.slotDate} ${booking.slotTime}).`,
+          createdAt: new Date().toISOString(),
+        });
+        return { id: booking.id, reference: booking.reference };
+      });
+      res.json({ ok: true, ...deleted });
+    } catch (err) {
+      if (err instanceof Error && err.message === 'NOT_FOUND') {
+        res.status(404).json({ error: 'Booking not found.' });
+        return;
+      }
+      res.status(500).json({ error: 'Could not delete booking.' });
+    }
   });
 
   // --- ADMIN API: Link Google Calendar Event ID to Booking ---

@@ -15,12 +15,15 @@ directory = "./dist"
 binding = "ASSETS"
 run_worker_first = true
 
+[vars]
+SUPABASE_URL = "https://macwvrdkhpewuvakapkz.supabase.co"
+
 # Optional KV Namespace for 12-24h Google Places API caching (uncomment after creating in dashboard):
 # [[kv_namespaces]]
 # binding = "PROFILE_CACHE"
 # id = "YOUR_KV_NAMESPACE_ID"
 
-# Add these in Cloudflare Dashboard -> Settings -> Variables and Secrets (never commit real secrets):
+# Add these Secrets/Variables in Cloudflare Dashboard -> Settings -> Variables and Secrets (never commit real secrets):
 # - APP_URL="https://rainsmilesink.co.za"
 # - GOOGLE_PLACES_API_KEY
 # - GOOGLE_PLACE_ID

@@ -230,6 +230,18 @@ export async function verifyBookingDecision(
   return readJson<AdminBookingView>(res);
 }
 
+/** Delete a booking record (e.g., clearing test bookings and freeing up time slots). */
+export async function deleteAdminBooking(
+  id: string
+): Promise<{ ok: boolean; id: string; reference: string }> {
+  const res = await fetch(`/api/admin/bookings/${encodeURIComponent(id)}`, {
+    method: 'DELETE',
+    headers: MUTATION_HEADERS,
+    credentials: 'same-origin',
+  });
+  return readJson<{ ok: boolean; id: string; reference: string }>(res);
+}
+
 /** Step 6: Admin marks session completed and records final 50% balance paid. */
 export async function completeBookingSession(
   id: string,

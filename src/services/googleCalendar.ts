@@ -1,71 +1,246 @@
-import { getApps, initializeApp } from 'firebase/app';
-import {
-  GoogleAuthProvider,
-  getAuth,
-  onAuthStateChanged,
-  signInWithPopup,
-  type User,
-} from 'firebase/auth';
-import firebaseConfig from '../../firebase-applet-config.json';
+import type { AdminBookingView } from '../types/studio.ts';
 
 export const CALENDAR_SCOPES = [
   'https://www.googleapis.com/auth/calendar.events',
   'https://www.googleapis.com/auth/calendar.calendarlist.readonly',
-];
+].join(' ');
 
-const app = getApps().length > 0 ? getApps()[0]! : initializeApp(firebaseConfig);
-const auth = getAuth(app);
-
-const provider = new GoogleAuthProvider();
-for (const scope of CALENDAR_SCOPES) {
-  provider.addScope(scope);
+interface GoogleTokenResponse {
+  access_token?: string;
+  error?: string;
+  error_description?: string;
 }
 
-let isSigningIn = false;
-// In-memory only: access token is never stored in localStorage or sessionStorage
-let cachedAccessToken: string | null = null;
-
-export function initCalendarAuth(
-  onAuthSuccess?: (user: User, token: string) => void,
-  onAuthFailure?: () => void
-) {
-  return onAuthStateChanged(auth, (user: User | null) => {
-    if (user) {
-      if (cachedAccessToken) {
-        onAuthSuccess?.(user, cachedAccessToken);
-      } else if (!isSigningIn) {
-        cachedAccessToken = null;
-        onAuthFailure?.();
-      }
-    } else {
-      cachedAccessToken = null;
-      onAuthFailure?.();
-    }
-  });
+interface GoogleAccountsOAuth2 {
+  initTokenClient: (config: {
+    client_id: string;
+    scope: string;
+    callback: (resp: GoogleTokenResponse) => void;
+    error_callback?: (err: { type?: string; message?: string }) => void;
+  }) => { requestAccessToken: (overrideConfig?: { prompt?: string }) => void };
+  revoke?: (token: string, done?: () => void) => void;
 }
 
-export async function connectGoogleCalendar(): Promise<{ user: User; accessToken: string }> {
-  try {
-    isSigningIn = true;
-    const result = await signInWithPopup(auth, provider);
-    const credential = GoogleAuthProvider.credentialFromResult(result);
-    if (!credential?.accessToken) {
-      throw new Error('Could not obtain a Google Calendar access token. Please try again.');
-    }
-    cachedAccessToken = credential.accessToken;
-    return { user: result.user, accessToken: cachedAccessToken };
-  } finally {
-    isSigningIn = false;
+declare global {
+  interface Window {
+    google?: {
+      accounts?: {
+        oauth2?: GoogleAccountsOAuth2;
+      };
+    };
   }
+}
+
+let cachedAccessToken: string | null = null;
+let cachedUserEmail: string | null = null;
+
+function formatGoogleTemplateUtc(date: Date): string {
+  return date.toISOString().replace(/[-:]/g, '').replace(/\.\d{3}Z$/, 'Z');
+}
+
+function getBookingStartEndDates(slotDate: string, slotTime: string, durationHours = 3) {
+  // South Africa Standard Time is UTC+02:00 (no DST)
+  const safeTime = /^\d{2}:\d{2}$/.test(slotTime) ? slotTime : '10:00';
+  const start = new Date(`${slotDate}T${safeTime}:00+02:00`);
+  if (Number.isNaN(start.getTime())) {
+    const fallback = new Date();
+    return {
+      start: fallback,
+      end: new Date(fallback.getTime() + durationHours * 60 * 60 * 1000),
+    };
+  }
+  return {
+    start,
+    end: new Date(start.getTime() + durationHours * 60 * 60 * 1000),
+  };
+}
+
+export function buildGoogleCalendarTemplateUrl(
+  booking: AdminBookingView,
+  studioLocation: string,
+  durationHours = 3
+): string {
+  const { start, end } = getBookingStartEndDates(booking.slotDate, booking.slotTime, durationHours);
+  const title = `Tattoo Session: ${booking.clientName} (${booking.reference})`;
+  const details = [
+    `Reference: ${booking.reference}`,
+    `Client: ${booking.clientName}`,
+    `Phone: ${booking.clientPhone}`,
+    `Email: ${booking.clientEmail}`,
+    `Style: ${booking.styleName}`,
+    `Placement: ${booking.placement}`,
+    `Final Balance Due: R${booking.finalBalanceZar}.00`,
+  ].join('\n');
+
+  const params = new URLSearchParams({
+    action: 'TEMPLATE',
+    text: title,
+    dates: `${formatGoogleTemplateUtc(start)}/${formatGoogleTemplateUtc(end)}`,
+    details,
+    location: studioLocation,
+    ctz: 'Africa/Johannesburg',
+  });
+  return `https://calendar.google.com/calendar/render?${params.toString()}`;
+}
+
+function escapeIcsText(val: string): string {
+  return val
+    .replace(/\\/g, '\\\\')
+    .replace(/\r?\n/g, '\\n')
+    .replace(/,/g, '\\,')
+    .replace(/;/g, '\\;');
+}
+
+export function downloadBookingIcsFile(
+  booking: AdminBookingView,
+  studioLocation: string,
+  durationHours = 3
+): void {
+  const { start, end } = getBookingStartEndDates(booking.slotDate, booking.slotTime, durationHours);
+  const nowUtc = formatGoogleTemplateUtc(new Date());
+  const uid = `${booking.reference.toLowerCase()}@rainsmilesink.co.za`;
+  const summary = `Tattoo Session: ${booking.clientName} (${booking.reference})`;
+  const description = [
+    `Reference: ${booking.reference}`,
+    `Client: ${booking.clientName}`,
+    `Phone: ${booking.clientPhone}`,
+    `Email: ${booking.clientEmail}`,
+    `Style: ${booking.styleName}`,
+    `Placement: ${booking.placement}`,
+    `Final Balance Due: R${booking.finalBalanceZar}.00`,
+  ].join('\n');
+
+  const lines = [
+    'BEGIN:VCALENDAR',
+    'VERSION:2.0',
+    'PRODID:-//RainSmiles Ink//Studio Portal//EN',
+    'CALSCALE:GREGORIAN',
+    'METHOD:PUBLISH',
+    'BEGIN:VEVENT',
+    `UID:${uid}`,
+    `DTSTAMP:${nowUtc}`,
+    `DTSTART:${formatGoogleTemplateUtc(start)}`,
+    `DTEND:${formatGoogleTemplateUtc(end)}`,
+    `SUMMARY:${escapeIcsText(summary)}`,
+    `DESCRIPTION:${escapeIcsText(description)}`,
+    `LOCATION:${escapeIcsText(studioLocation)}`,
+    'END:VEVENT',
+    'END:VCALENDAR',
+  ].join('\r\n');
+
+  const blob = new Blob([lines], { type: 'text/calendar;charset=utf-8' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = `${booking.reference}-${booking.slotDate}.ics`;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  URL.revokeObjectURL(url);
+}
+
+let gisLoadPromise: Promise<void> | null = null;
+
+function loadGoogleIdentityScript(): Promise<void> {
+  if (typeof window === 'undefined') {
+    return Promise.reject(new Error('Browser environment required.'));
+  }
+  if (window.google?.accounts?.oauth2) {
+    return Promise.resolve();
+  }
+  if (gisLoadPromise) return gisLoadPromise;
+
+  gisLoadPromise = new Promise((resolve, reject) => {
+    const existing = document.getElementById('google-gsi-client');
+    if (existing) {
+      existing.addEventListener('load', () => resolve(), { once: true });
+      existing.addEventListener('error', () => reject(new Error('Failed to load Google Sign-In script.')), {
+        once: true,
+      });
+      return;
+    }
+    const script = document.createElement('script');
+    script.id = 'google-gsi-client';
+    script.src = 'https://accounts.google.com/gsi/client';
+    script.async = true;
+    script.defer = true;
+    script.onload = () => resolve();
+    script.onerror = () => {
+      gisLoadPromise = null;
+      reject(new Error('Could not load Google Identity Services. Check network/ad-blocker.'));
+    };
+    document.head.appendChild(script);
+  });
+
+  return gisLoadPromise;
+}
+
+export async function connectGoogleCalendarDirect(
+  clientId: string
+): Promise<{ accessToken: string; email: string | null }> {
+  const cleanClientId = clientId.trim();
+  if (!cleanClientId) {
+    throw new Error('Add a Google OAuth Client ID in Site CMS & Settings -> Studio & Banking first.');
+  }
+  await loadGoogleIdentityScript();
+  const oauth2 = window.google?.accounts?.oauth2;
+  if (!oauth2) {
+    throw new Error('Google Identity Services did not initialize.');
+  }
+
+  const accessToken = await new Promise<string>((resolve, reject) => {
+    const tokenClient = oauth2.initTokenClient({
+      client_id: cleanClientId,
+      scope: CALENDAR_SCOPES,
+      callback: (resp) => {
+        if (resp.error || !resp.access_token) {
+          reject(new Error(resp.error_description || resp.error || 'Google authorisation cancelled.'));
+          return;
+        }
+        resolve(resp.access_token);
+      },
+      error_callback: (err) => {
+        reject(new Error(err?.message || 'Google popup was blocked or closed.'));
+      },
+    });
+    tokenClient.requestAccessToken({ prompt: cachedAccessToken ? '' : 'consent' });
+  });
+
+  cachedAccessToken = accessToken;
+
+  // Fetch connected Google account email cleanly (optional)
+  try {
+    const userRes = await fetch('https://www.googleapis.com/oauth2/v3/userinfo', {
+      headers: { Authorization: `Bearer ${accessToken}` },
+    });
+    if (userRes.ok) {
+      const info = (await userRes.json()) as { email?: string };
+      cachedUserEmail = info.email || null;
+    }
+  } catch {
+    cachedUserEmail = null;
+  }
+
+  return { accessToken, email: cachedUserEmail };
 }
 
 export function getCalendarAccessToken(): string | null {
   return cachedAccessToken;
 }
 
-export async function disconnectGoogleCalendar(): Promise<void> {
-  await auth.signOut();
+export function getCalendarUserEmail(): string | null {
+  return cachedUserEmail;
+}
+
+export async function disconnectGoogleCalendarDirect(token?: string | null): Promise<void> {
+  const target = token ?? cachedAccessToken;
   cachedAccessToken = null;
+  cachedUserEmail = null;
+  if (target && window.google?.accounts?.oauth2?.revoke) {
+    await new Promise<void>((resolve) => {
+      window.google!.accounts!.oauth2!.revoke!(target, () => resolve());
+    });
+  }
 }
 
 export interface GoogleCalendarSummary {
@@ -129,11 +304,11 @@ export async function createGoogleCalendarEvent(
     durationHours?: number;
   }
 ): Promise<GoogleCalendarEventItem> {
-  const duration = input.durationHours ?? 3;
-  // South Africa Standard Time is UTC+02:00 (no DST)
-  const startIso = `${input.slotDate}T${input.slotTime}:00+02:00`;
-  const startDate = new Date(startIso);
-  const endDate = new Date(startDate.getTime() + duration * 60 * 60 * 1000);
+  const { start, end } = getBookingStartEndDates(
+    input.slotDate,
+    input.slotTime,
+    input.durationHours ?? 3
+  );
   const res = await fetch(
     `https://www.googleapis.com/calendar/v3/calendars/${encodeURIComponent(calendarId)}/events`,
     {
@@ -146,8 +321,8 @@ export async function createGoogleCalendarEvent(
         summary: input.summary,
         description: input.description,
         location: input.location,
-        start: { dateTime: startDate.toISOString(), timeZone: 'Africa/Johannesburg' },
-        end: { dateTime: endDate.toISOString(), timeZone: 'Africa/Johannesburg' },
+        start: { dateTime: start.toISOString(), timeZone: 'Africa/Johannesburg' },
+        end: { dateTime: end.toISOString(), timeZone: 'Africa/Johannesburg' },
       }),
     }
   );

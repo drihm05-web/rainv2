@@ -95,6 +95,7 @@ ALTER TABLE public.bookings ADD CONSTRAINT bookings_status_check
   ));
 
 -- Partial unique index: only active holds/confirmed slots lock the slot_key
+ALTER TABLE public.bookings DROP CONSTRAINT IF EXISTS bookings_slot_key_key;
 DROP INDEX IF EXISTS bookings_active_slot_idx;
 CREATE UNIQUE INDEX IF NOT EXISTS bookings_active_slot_idx
   ON public.bookings (slot_key)

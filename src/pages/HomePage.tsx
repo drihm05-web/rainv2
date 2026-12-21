@@ -13,36 +13,52 @@ interface HomePageProps {
   onOpenBooking: () => void;
 }
 
+const ORDERED_DAYS: Array<{ dayIdx: number; label: string }> = [
+  { dayIdx: 1, label: 'Monday' },
+  { dayIdx: 2, label: 'Tuesday' },
+  { dayIdx: 3, label: 'Wednesday' },
+  { dayIdx: 4, label: 'Thursday' },
+  { dayIdx: 5, label: 'Friday' },
+  { dayIdx: 6, label: 'Saturday' },
+  { dayIdx: 0, label: 'Sunday' },
+];
+
 export function HomePage({ profile, profileLoading, onOpenBooking }: HomePageProps) {
   const { cms } = useCms();
   const hasLiveReviews = Boolean(profile && profile.reviews.length > 0);
   const mapsUrl = profile?.googleMapsUri || BUSINESS_CONFIG.address.googleMapsSearchUrl;
+  const slotsSummary =
+    cms.scheduling.slotTimes.length > 0
+      ? `By appointment (${cms.scheduling.slotTimes.join(' · ')})`
+      : 'Closed (no slots)';
 
   return (
     <div>
       {/* FULL-BLEED STUDIO HERO (admin-editable background) */}
       <section className="relative overflow-hidden border-b border-[#D4A857]/20 bg-[#06142B]">
         <div className="absolute inset-0">
-          {cms.home.heroMediaType === 'video' ? (
-            <video
-              key={cms.home.heroBackgroundUrl}
-              src={cms.home.heroBackgroundUrl}
-              autoPlay
-              loop
-              muted
-              playsInline
-              className="h-full w-full object-cover object-right opacity-80"
-            />
-          ) : (
-            <img
-              src={cms.home.heroBackgroundUrl}
-              alt="RainSmiles tattooing a custom piece inside the private studio in Midrand"
-              width={1600}
-              height={900}
-              referrerPolicy="no-referrer"
-              className="h-full w-full object-cover object-right opacity-80"
-            />
-          )}
+          {cms.home.heroBackgroundUrl ? (
+            cms.home.heroMediaType === 'video' ? (
+              <video
+                key={cms.home.heroBackgroundUrl}
+                src={cms.home.heroBackgroundUrl}
+                autoPlay
+                loop
+                muted
+                playsInline
+                className="h-full w-full object-cover object-right opacity-80"
+              />
+            ) : (
+              <img
+                src={cms.home.heroBackgroundUrl}
+                alt="RainSmiles tattooing a custom piece inside the private studio in Midrand"
+                width={1600}
+                height={900}
+                referrerPolicy="no-referrer"
+                className="h-full w-full object-cover object-right opacity-80"
+              />
+            )
+          ) : null}
           <div
             aria-hidden="true"
             className="absolute inset-0 bg-gradient-to-r from-[#06142B] via-[#06142B]/92 via-42% to-[#06142B]/25"
@@ -79,9 +95,11 @@ export function HomePage({ profile, profileLoading, onOpenBooking }: HomePagePro
               <span className="h-px w-10 bg-[#D4A857]/70" aria-hidden="true" />
             </div>
 
-            <p className="mt-5 max-w-lg text-sm leading-relaxed text-[#F6EFE0]/90 sm:text-base">
-              {cms.home.heroSubtitle}
-            </p>
+            {cms.home.heroSubtitle && (
+              <p className="mt-5 max-w-lg text-sm leading-relaxed text-[#F6EFE0]/90 sm:text-base">
+                {cms.home.heroSubtitle}
+              </p>
+            )}
 
             <div className="mt-8 flex flex-wrap items-center gap-4">
               <button
@@ -290,12 +308,17 @@ export function HomePage({ profile, profileLoading, onOpenBooking }: HomePagePro
             <h2 className="font-display text-xl font-semibold text-[#F6EFE0]">Studio Hours</h2>
             <p className="mt-1 text-xs text-[#C7B897]">{BUSINESS_CONFIG.address.full}</p>
             <dl className="mt-5 divide-y divide-[#D4A857]/15 text-sm">
-              {BUSINESS_CONFIG.hours.map((row) => (
-                <div key={row.day} className="flex items-center justify-between py-2.5">
-                  <dt className="text-[#C7B897]">{row.day}</dt>
-                  <dd className="font-mono text-xs tabular-nums text-[#F6EFE0]">{row.hours}</dd>
-                </div>
-              ))}
+              {ORDERED_DAYS.map((row) => {
+                const isOpen = cms.scheduling.availableDays.includes(row.dayIdx);
+                return (
+                  <div key={row.dayIdx} className="flex items-center justify-between gap-4 py-2.5">
+                    <dt className="text-[#C7B897]">{row.label}</dt>
+                    <dd className="font-mono text-xs tabular-nums text-right text-[#F6EFE0]">
+                      {isOpen ? slotsSummary : 'Closed'}
+                    </dd>
+                  </div>
+                );
+              })}
             </dl>
             <Link
               to="/healing-timeline"

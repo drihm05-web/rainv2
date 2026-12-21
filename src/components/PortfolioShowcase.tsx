@@ -79,7 +79,7 @@ export function PortfolioShowcase({ onBookStyle }: { onBookStyle?: () => void })
                 onClick={() => setSelected(item)}
                 className="group relative block h-[340px] w-full overflow-hidden border border-[#D4A857]/25 bg-[#0B1F3D] text-left transition-colors hover:border-[#EED084]/70"
               >
-                {!imgErrors[item.id] ? (
+                {item.imageUrl && !imgErrors[item.id] ? (
                   <img
                     src={item.imageUrl}
                     alt={item.alt}
@@ -132,13 +132,19 @@ export function PortfolioShowcase({ onBookStyle }: { onBookStyle?: () => void })
               <X className="h-4 w-4" />
             </button>
 
-            <div className="md:col-span-7">
-              <img
-                src={selected.imageUrl}
-                alt={selected.alt}
-                referrerPolicy="no-referrer"
-                className="h-full max-h-[70vh] w-full object-cover"
-              />
+            <div className="bg-[#06142B] md:col-span-7">
+              {selected.imageUrl ? (
+                <img
+                  src={selected.imageUrl}
+                  alt={selected.alt}
+                  referrerPolicy="no-referrer"
+                  className="h-full max-h-[70vh] w-full object-cover"
+                />
+              ) : (
+                <div className="flex min-h-[260px] h-full items-center justify-center p-8 text-center font-display text-xl text-[#EED084]">
+                  {selected.title}
+                </div>
+              )}
             </div>
 
             <div className="flex flex-col justify-between p-6 sm:p-8 md:col-span-5">
@@ -153,6 +159,12 @@ export function PortfolioShowcase({ onBookStyle }: { onBookStyle?: () => void })
                   {selected.story}
                 </p>
                 <dl className="mt-6 space-y-2 border-t border-[#D4A857]/20 pt-4 text-xs">
+                  {selected.styleLabel && (
+                    <div className="flex justify-between gap-4">
+                      <dt className="text-[#C7B897]">Style</dt>
+                      <dd className="text-[#F6EFE0]">{selected.styleLabel}</dd>
+                    </div>
+                  )}
                   <div className="flex justify-between gap-4">
                     <dt className="text-[#C7B897]">Artist</dt>
                     <dd className="text-[#F6EFE0]">{selected.artist}</dd>

@@ -211,6 +211,7 @@ export function AccountPage({ onOpenBooking }: AccountPageProps) {
         attestedConsent: true,
         signatureDataUrl: canvasDataUrl,
       });
+      setSigCanvasMap((prev) => ({ ...prev, [disc.id]: null }));
       setFeedback(`Digitally signed "${disc.title}". Your signature record is stored privately.`);
       await loadAccountData();
     } catch (err) {
@@ -770,15 +771,26 @@ export function AccountPage({ onOpenBooking }: AccountPageProps) {
               </p>
             </div>
             {cms.studioSettings.consentFormUrl && (
-              <a
-                href={cms.studioSettings.consentFormUrl}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="inline-flex shrink-0 items-center gap-1.5 rounded-sm border border-[#D4A857]/45 px-3 py-1.5 font-semibold text-[#EED084] hover:border-[#EED084]"
-              >
-                <FileDown className="h-3.5 w-3.5" aria-hidden="true" />
-                Download Blank Studio Form
-              </a>
+              cms.studioSettings.consentFormUrl.startsWith('data:') ? (
+                <a
+                  href={cms.studioSettings.consentFormUrl}
+                  download={cms.studioSettings.consentFormName || 'RainSmiles-Consent-Form.pdf'}
+                  className="inline-flex shrink-0 items-center gap-1.5 rounded-sm border border-[#D4A857]/45 px-3 py-1.5 font-semibold text-[#EED084] hover:border-[#EED084]"
+                >
+                  <FileDown className="h-3.5 w-3.5" aria-hidden="true" />
+                  Download Blank Studio Form
+                </a>
+              ) : (
+                <a
+                  href={cms.studioSettings.consentFormUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex shrink-0 items-center gap-1.5 rounded-sm border border-[#D4A857]/45 px-3 py-1.5 font-semibold text-[#EED084] hover:border-[#EED084]"
+                >
+                  <FileDown className="h-3.5 w-3.5" aria-hidden="true" />
+                  Download Blank Studio Form
+                </a>
+              )
             )}
           </div>
 
@@ -830,15 +842,26 @@ export function AccountPage({ onOpenBooking }: AccountPageProps) {
 
                     <div className="flex flex-wrap items-center gap-3">
                       {disc.fileUrl && (
-                        <a
-                          href={disc.fileUrl}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          className="inline-flex items-center gap-1.5 rounded-sm border border-[#D4A857]/40 bg-[#06142B] px-3 py-1.5 text-[#EED084] hover:border-[#EED084]"
-                        >
-                          <FileDown className="h-3.5 w-3.5" aria-hidden="true" />
-                          Download Blank PDF ({disc.fileName || 'Consent Form'})
-                        </a>
+                        disc.fileUrl.startsWith('data:') ? (
+                          <a
+                            href={disc.fileUrl}
+                            download={disc.fileName || 'RainSmiles-Consent-Form.pdf'}
+                            className="inline-flex items-center gap-1.5 rounded-sm border border-[#D4A857]/40 bg-[#06142B] px-3 py-1.5 text-[#EED084] hover:border-[#EED084]"
+                          >
+                            <FileDown className="h-3.5 w-3.5" aria-hidden="true" />
+                            Download Blank PDF ({disc.fileName || 'Consent Form'})
+                          </a>
+                        ) : (
+                          <a
+                            href={disc.fileUrl}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="inline-flex items-center gap-1.5 rounded-sm border border-[#D4A857]/40 bg-[#06142B] px-3 py-1.5 text-[#EED084] hover:border-[#EED084]"
+                          >
+                            <FileDown className="h-3.5 w-3.5" aria-hidden="true" />
+                            Download Blank PDF ({disc.fileName || 'Consent Form'})
+                          </a>
+                        )
                       )}
                       <button
                         type="button"
@@ -851,7 +874,7 @@ export function AccountPage({ onOpenBooking }: AccountPageProps) {
                     </div>
 
                     {disc.status === 'acknowledged' ? (
-                      <div className="space-y-2 border-t border-[#10B981]/30 pt-3 text-[#C7B897]">
+                      <div className="space-y-3 border-t border-[#10B981]/30 pt-3 text-[#C7B897]">
                         <p className="font-medium text-[#34D399]">
                           {disc.completionMethod === 'printed_upload'
                             ? 'Signed printed copy received and stored securely.'
@@ -860,26 +883,44 @@ export function AccountPage({ onOpenBooking }: AccountPageProps) {
                             ? `(${new Date(disc.acknowledgedAt).toLocaleString()})`
                             : ''}
                         </p>
+                        {disc.signatureSignedUrl && (
+                          <div className="max-w-xs overflow-hidden rounded-sm border border-[#D4A857]/30 bg-[#F6EFE0] p-2">
+                            <img
+                              src={disc.signatureSignedUrl}
+                              alt={`Saved digital signature by ${disc.signatureName || 'Client'}`}
+                              className="h-20 w-full object-contain"
+                            />
+                          </div>
+                        )}
                         <div className="flex flex-wrap gap-3">
                           {disc.signatureSignedUrl && (
                             <a
                               href={disc.signatureSignedUrl}
-                              target="_blank"
-                              rel="noopener noreferrer"
+                              download={`signature-${disc.bookingReference}.png`}
                               className="inline-flex items-center gap-1 text-[#EED084] underline underline-offset-4"
                             >
-                              View Saved Signature (5-min link)
+                              Download Signature PNG
                             </a>
                           )}
                           {disc.signedDocumentUrl && (
-                            <a
-                              href={disc.signedDocumentUrl}
-                              target="_blank"
-                              rel="noopener noreferrer"
-                              className="inline-flex items-center gap-1 text-[#EED084] underline underline-offset-4"
-                            >
-                              View Uploaded Signed Copy (5-min link)
-                            </a>
+                            disc.signedDocumentUrl.startsWith('data:') ? (
+                              <a
+                                href={disc.signedDocumentUrl}
+                                download={`signed-disclosure-${disc.bookingReference}`}
+                                className="inline-flex items-center gap-1 text-[#EED084] underline underline-offset-4"
+                              >
+                                Download Uploaded Signed Copy
+                              </a>
+                            ) : (
+                              <a
+                                href={disc.signedDocumentUrl}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className="inline-flex items-center gap-1 text-[#EED084] underline underline-offset-4"
+                              >
+                                View Uploaded Signed Copy (5-min link)
+                              </a>
+                            )
                           )}
                         </div>
                       </div>

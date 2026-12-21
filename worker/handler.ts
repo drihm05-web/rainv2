@@ -1313,7 +1313,7 @@ export async function handleEdgeRequest(
           'Referrer-Policy': 'strict-origin-when-cross-origin',
           'Cache-Control': pathname.startsWith('/admin')
             ? 'no-store'
-            : 'public, max-age=0, s-maxage=300',
+            : 'public, max-age=0, must-revalidate',
         },
       });
     }
@@ -1345,11 +1345,11 @@ async function handleApiInner(
   pathname: string,
   env: CloudflareEnv
 ): Promise<Response> {
-  // --- Public: Batched Edge-Cached CMS Content ---
+  // --- Public: Live CMS Content (no-store so admin edits & deletions take effect immediately) ---
   if (pathname === '/api/cms' && request.method === 'GET') {
     const cms = await fetchEdgeCms(env);
     return jsonResponse(cms, 200, {
-      'Cache-Control': 'public, max-age=60, s-maxage=3600',
+      'Cache-Control': 'no-store',
     });
   }
 
@@ -1481,10 +1481,7 @@ async function handleApiInner(
       !edgeCms.scheduling.availableDays.includes(dayOfWeek) ||
       edgeCms.scheduling.blackoutDates.includes(date);
 
-    const slotTimes =
-      edgeCms.scheduling.slotTimes.length > 0
-        ? edgeCms.scheduling.slotTimes
-        : [...BUSINESS_CONFIG.slotSchedule];
+    const slotTimes = edgeCms.scheduling.slotTimes;
 
     const slots = slotTimes.map((time) => {
       if (isClosedDay || blockedTimes.has(time)) {
@@ -1532,10 +1529,7 @@ async function handleApiInner(
       if (!/^\d{4}-\d{2}-\d{2}$/.test(slotDate)) {
         return jsonResponse({ error: 'Please select a valid date.' }, 400);
       }
-      const allowedTimes =
-        edgeCms.scheduling.slotTimes.length > 0
-          ? edgeCms.scheduling.slotTimes
-          : [...BUSINESS_CONFIG.slotSchedule];
+      const allowedTimes = edgeCms.scheduling.slotTimes;
       if (!allowedTimes.includes(slotTime)) {
         return jsonResponse({ error: 'Please select a valid time slot.' }, 400);
       }
@@ -2122,6 +2116,11 @@ async function handleApiInner(
       return jsonResponse({ error: 'You do not have access to this disclosure form.' }, 403);
     }
     const now = new Date().toISOString();
+    const clientIp =
+      request.headers.get('cf-connecting-ip') ||
+      request.headers.get('x-forwarded-for')?.split(',')[0]?.trim() ||
+      'unknown';
+    const userAgent = String(request.headers.get('user-agent') || '').slice(0, 240);
     const updated: DisclosureFormRecord = {
       ...disc,
       status: 'acknowledged',
@@ -2130,6 +2129,8 @@ async function handleApiInner(
       signatureName,
       attestedConsent: true,
       signatureSignedUrl: body.signatureDataUrl ? String(body.signatureDataUrl) : null,
+      signedIp: clientIp,
+      signedUserAgent: userAgent,
     };
     all[idx] = updated;
     await persistEdgeDisclosures(env, all);
@@ -2144,9 +2145,20 @@ async function handleApiInner(
           signature_name: signatureName,
           attested_consent: true,
           signature_data_url: body.signatureDataUrl || null,
+          signed_ip: clientIp,
+          signed_user_agent: userAgent,
         }),
       }).catch(() => {});
     }
+    const edgeCms = await fetchEdgeCms(env);
+    await dispatchStudioNotification(env, {
+      event: 'disclosure_acknowledged',
+      reference: updated.bookingReference,
+      toAdminEmail: edgeCms.studioSettings.adminNotificationEmail || BUSINESS_CONFIG.contact.email,
+      subject: `Disclosure Signed Digitally: ${updated.bookingReference} (${signatureName})`,
+      summary: `${signatureName} digitally signed and attested "${updated.title}" for reference ${updated.bookingReference}.`,
+      trackingUrl: `${url.origin}/admin`,
+    });
     return jsonResponse(updated);
   }
 
@@ -2170,15 +2182,45 @@ async function handleApiInner(
       return jsonResponse({ error: 'You do not have access to this disclosure form.' }, 403);
     }
     const now = new Date().toISOString();
+    const clientIp =
+      request.headers.get('cf-connecting-ip') ||
+      request.headers.get('x-forwarded-for')?.split(',')[0]?.trim() ||
+      'unknown';
+    const userAgent = String(request.headers.get('user-agent') || '').slice(0, 240);
     const updated: DisclosureFormRecord = {
       ...disc,
       status: 'acknowledged',
       completionMethod: 'printed_upload',
       acknowledgedAt: now,
       signedDocumentUrl: String(body.signedDocument.base64Data),
+      signedIp: clientIp,
+      signedUserAgent: userAgent,
     };
     all[idx] = updated;
     await persistEdgeDisclosures(env, all);
+    if (hasSupabaseService(env)) {
+      await fetch(sbUrl(env, `/rest/v1/disclosures?id=eq.${encodeURIComponent(discId)}`), {
+        method: 'PATCH',
+        headers: supabaseHeaders(env, { Prefer: 'return=minimal' }),
+        body: JSON.stringify({
+          status: 'acknowledged',
+          completion_method: 'printed_upload',
+          acknowledged_at: now,
+          signed_document_url: String(body.signedDocument.base64Data),
+          signed_ip: clientIp,
+          signed_user_agent: userAgent,
+        }),
+      }).catch(() => {});
+    }
+    const edgeCms = await fetchEdgeCms(env);
+    await dispatchStudioNotification(env, {
+      event: 'disclosure_acknowledged',
+      reference: updated.bookingReference,
+      toAdminEmail: edgeCms.studioSettings.adminNotificationEmail || BUSINESS_CONFIG.contact.email,
+      subject: `Signed Disclosure Uploaded: ${updated.bookingReference}`,
+      summary: `Client uploaded signed printed disclosure "${updated.title}" for reference ${updated.bookingReference}.`,
+      trackingUrl: `${url.origin}/admin`,
+    });
     return jsonResponse(updated);
   }
 
@@ -2373,8 +2415,17 @@ async function handleApiInner(
     if (pathname === '/api/admin/cms' && request.method === 'PUT') {
       try {
         const body = await request.json();
-        const sanitized = sanitizeCmsContent(body);
-        await persistEdgeCms(env, sanitized);
+        const sanitized = sanitizeCmsContent({
+          ...(body && typeof body === 'object' ? body : {}),
+          updatedAt: new Date().toISOString(),
+        });
+        const persisted = await persistEdgeCms(env, sanitized);
+        if (!persisted && hasSupabaseService(env)) {
+          return jsonResponse(
+            { error: 'Could not persist CMS changes to Supabase. Check SUPABASE_SECRET_KEY permissions.' },
+            502
+          );
+        }
         return jsonResponse(sanitized);
       } catch (err) {
         return jsonResponse(
@@ -2937,15 +2988,28 @@ async function handleApiInner(
       const all = await readEdgeDisclosures(env);
       const idx = all.findIndex((d) => d.id === discId);
       if (idx === -1) return jsonResponse({ error: 'Disclosure form not found.' }, 404);
+      const now = new Date().toISOString();
       const updated: DisclosureFormRecord = {
         ...all[idx]!,
         status: 'acknowledged',
         completionMethod: 'printed_upload',
-        acknowledgedAt: new Date().toISOString(),
+        acknowledgedAt: now,
         signedDocumentUrl: String(body.signedDocument.base64Data),
       };
       all[idx] = updated;
       await persistEdgeDisclosures(env, all);
+      if (hasSupabaseService(env)) {
+        await fetch(sbUrl(env, `/rest/v1/disclosures?id=eq.${encodeURIComponent(discId)}`), {
+          method: 'PATCH',
+          headers: supabaseHeaders(env, { Prefer: 'return=minimal' }),
+          body: JSON.stringify({
+            status: 'acknowledged',
+            completion_method: 'printed_upload',
+            acknowledged_at: now,
+            signed_document_url: String(body.signedDocument.base64Data),
+          }),
+        }).catch(() => {});
+      }
       return jsonResponse(updated);
     }
 
@@ -2964,6 +3028,79 @@ async function handleApiInner(
         }).catch(() => {});
       }
       return jsonResponse({ ok: true });
+    }
+
+    // Admin Booking Deletion (removes test/obsolete bookings and frees time slots)
+    const delBookingMatch = pathname.match(/^\/api\/admin\/bookings\/([^/]+)$/);
+    if (delBookingMatch && request.method === 'DELETE') {
+      const id = delBookingMatch[1]!;
+      const lookupRes = await fetch(
+        sbUrl(
+          env,
+          `/rest/v1/bookings?select=id,reference,client_name,slot_date,slot_time,pop_storage_path,ref_storage_path,final_receipt_storage_path&id=eq.${encodeURIComponent(id)}&limit=1`
+        ),
+        { headers: supabaseHeaders(env) }
+      );
+      const rows = lookupRes.ok ? ((await lookupRes.json()) as Array<Record<string, unknown>>) : [];
+      if (!rows[0]) return jsonResponse({ error: 'Booking not found.' }, 404);
+      const bk = rows[0];
+      const ref = String(bk.reference || '');
+
+      const removeStorage = async (bucket: string, storagePath: unknown) => {
+        if (!storagePath) return;
+        await fetch(sbUrl(env, `/storage/v1/object/${bucket}/${String(storagePath)}`), {
+          method: 'DELETE',
+          headers: supabaseHeaders(env),
+        }).catch(() => {});
+      };
+      await Promise.all([
+        removeStorage('proofs-of-payment', bk.pop_storage_path),
+        removeStorage('booking-references', bk.ref_storage_path),
+        removeStorage('final-receipts', bk.final_receipt_storage_path),
+      ]);
+
+      const allDiscs = await readEdgeDisclosures(env);
+      const remainingDiscs = allDiscs.filter(
+        (d) => d.bookingId !== id && d.bookingReference.toLowerCase() !== ref.toLowerCase()
+      );
+      if (remainingDiscs.length !== allDiscs.length) {
+        await persistEdgeDisclosures(env, remainingDiscs);
+      }
+      await fetch(
+        sbUrl(env, `/rest/v1/disclosures?booking_reference=ilike.${encodeURIComponent(ref)}`),
+        { method: 'DELETE', headers: supabaseHeaders(env) }
+      ).catch(() => {});
+      await fetch(
+        sbUrl(
+          env,
+          `/rest/v1/audit_logs?actor=eq.__sys_bk_meta__&booking_reference=ilike.${encodeURIComponent(ref)}`
+        ),
+        { method: 'DELETE', headers: supabaseHeaders(env) }
+      ).catch(() => {});
+
+      const delRes = await fetch(
+        sbUrl(env, `/rest/v1/bookings?id=eq.${encodeURIComponent(id)}`),
+        { method: 'DELETE', headers: supabaseHeaders(env) }
+      );
+      if (!delRes.ok) {
+        return jsonResponse(
+          { error: await parseSupabaseError(delRes, 'Could not delete booking') },
+          502
+        );
+      }
+      await fetch(sbUrl(env, '/rest/v1/audit_logs'), {
+        method: 'POST',
+        headers: supabaseHeaders(env, { Prefer: 'return=minimal' }),
+        body: JSON.stringify({
+          booking_id: null,
+          booking_reference: ref,
+          actor: session.email,
+          action: 'booking_deleted',
+          details: `Deleted booking ${ref} (${String(bk.client_name || '')}, ${String(bk.slot_date || '')} ${String(bk.slot_time || '')}).`,
+        }),
+      }).catch(() => {});
+
+      return jsonResponse({ ok: true, id, reference: ref });
     }
 
     const calMatch = pathname.match(/^\/api\/admin\/bookings\/([^/]+)\/calendar-event$/);

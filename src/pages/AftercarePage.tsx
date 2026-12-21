@@ -84,13 +84,19 @@ export function AftercarePage({ onOpenBooking }: { onOpenBooking: () => void }) 
                   className="overflow-hidden border border-[#D4A857]/25 bg-[#0B1F3D]/80"
                 >
                   <div className="aspect-[4/3] w-full overflow-hidden bg-[#06142B]">
-                    <img
-                      src={item.imageUrl}
-                      alt={item.alt}
-                      loading="lazy"
-                      referrerPolicy="no-referrer"
-                      className="h-full w-full object-cover"
-                    />
+                    {item.imageUrl ? (
+                      <img
+                        src={item.imageUrl}
+                        alt={item.alt}
+                        loading="lazy"
+                        referrerPolicy="no-referrer"
+                        className="h-full w-full object-cover"
+                      />
+                    ) : (
+                      <div className="flex h-full items-center justify-center p-4 text-center font-display text-sm text-[#EED084]/75">
+                        {item.title}
+                      </div>
+                    )}
                   </div>
                   <figcaption className="p-4">
                     <p className="font-mono text-[11px] text-[#D4A857]">{item.timeframe}</p>

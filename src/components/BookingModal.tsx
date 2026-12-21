@@ -95,6 +95,13 @@ export function BookingModal({ open, onClose }: BookingModalProps) {
   const [confirmation, setConfirmation] = useState<SubmitBookingRequestResponse | null>(null);
   const [trackRefInput, setTrackRefInput] = useState('');
 
+  // Keep selected artist aligned when CMS loads or artists change
+  useEffect(() => {
+    if (activeArtists.length > 0 && !activeArtists.some((a) => a.id === artistId)) {
+      setArtistId(activeArtists[0].id);
+    }
+  }, [activeArtists, artistId]);
+
   // Auto-fill booking contact details from signed-in client account
   useEffect(() => {
     if (client) {
@@ -617,7 +624,7 @@ export function BookingModal({ open, onClose }: BookingModalProps) {
                   >
                     {activeArtists.map((a) => (
                       <option key={a.id} value={a.id}>
-                        {a.specialtyLabel}
+                        {a.name} — {a.specialtyLabel}
                       </option>
                     ))}
                   </select>
@@ -667,6 +674,10 @@ export function BookingModal({ open, onClose }: BookingModalProps) {
                   ) : slotsData?.isClosedDay ? (
                     <p className="mt-1.5 border border-[#F59E0B]/35 bg-[#F59E0B]/10 px-3 py-2 text-xs text-[#F59E0B]">
                       Studio is closed on this date. Please select another day.
+                    </p>
+                  ) : (slotsData?.slots?.length ?? cms.scheduling.slotTimes.length) === 0 ? (
+                    <p className="mt-1.5 border border-[#F59E0B]/35 bg-[#F59E0B]/10 px-3 py-2 text-xs text-[#F59E0B]">
+                      No booking time slots are currently open.
                     </p>
                   ) : (
                     <div className="mt-1.5 grid grid-cols-2 gap-2">
@@ -779,15 +790,26 @@ export function BookingModal({ open, onClose }: BookingModalProps) {
                 </div>
 
                 {cms.studioSettings.consentFormUrl && (
-                  <a
-                    href={cms.studioSettings.consentFormUrl}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="inline-flex items-center gap-1.5 text-[11px] text-[#EED084] underline underline-offset-4 hover:text-[#F6EFE0]"
-                  >
-                    <FileDown className="h-3.5 w-3.5" aria-hidden="true" />
-                    Download Studio Consent Form ({cms.studioSettings.consentFormName || 'PDF'})
-                  </a>
+                  cms.studioSettings.consentFormUrl.startsWith('data:') ? (
+                    <a
+                      href={cms.studioSettings.consentFormUrl}
+                      download={cms.studioSettings.consentFormName || 'studio-consent-form.pdf'}
+                      className="inline-flex items-center gap-1.5 text-[11px] text-[#EED084] underline underline-offset-4 hover:text-[#F6EFE0]"
+                    >
+                      <FileDown className="h-3.5 w-3.5" aria-hidden="true" />
+                      Download Studio Consent Form ({cms.studioSettings.consentFormName || 'PDF'})
+                    </a>
+                  ) : (
+                    <a
+                      href={cms.studioSettings.consentFormUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center gap-1.5 text-[11px] text-[#EED084] underline underline-offset-4 hover:text-[#F6EFE0]"
+                    >
+                      <FileDown className="h-3.5 w-3.5" aria-hidden="true" />
+                      Download Studio Consent Form ({cms.studioSettings.consentFormName || 'PDF'})
+                    </a>
+                  )
                 )}
 
                 <div className="flex gap-2">

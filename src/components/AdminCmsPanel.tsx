@@ -794,20 +794,55 @@ export function AdminCmsPanel() {
                 />
               </div>
 
+              <div>
+                <label htmlFor="st-gcal-client-id" className="block text-[11px] text-[#C7B897]">
+                  Google OAuth Client ID (Optional Live Calendar Sync)
+                </label>
+                <input
+                  id="st-gcal-client-id"
+                  type="text"
+                  value={draft.studioSettings.googleCalendarClientId}
+                  placeholder="xxxxxxxxxxxx-xxxxxxxxxxxxxxxx.apps.googleusercontent.com"
+                  onChange={(e) =>
+                    mutateDraft((prev) => ({
+                      ...prev,
+                      studioSettings: {
+                        ...prev.studioSettings,
+                        googleCalendarClientId: e.target.value,
+                      },
+                    }))
+                  }
+                  className="mt-1 w-full rounded-sm border border-[#D4A857]/30 bg-[#06142B] px-3 py-2 font-mono text-xs text-[#F6EFE0]"
+                />
+                <p className="mt-1 text-[10px] text-[#C7B897]">
+                  Optional. Enables direct Google Sign-In inside the Google Calendar tab (requires <code className="text-[#EED084]">https://rainsmilesink.co.za</code> as an authorized JavaScript origin). Instant Calendar links and .ics exports always work without this.
+                </p>
+              </div>
+
               <div className="border-t border-[#D4A857]/15 pt-4">
                 <p className="text-[11px] font-medium text-[#EED084]">
                   Global Blank Disclosure &amp; Consent Form Template (PDF)
                 </p>
                 {draft.studioSettings.consentFormUrl ? (
                   <div className="mt-2 flex flex-wrap items-center justify-between gap-2 border border-[#D4A857]/25 bg-[#06142B] px-3 py-2 text-xs">
-                    <a
-                      href={draft.studioSettings.consentFormUrl}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="text-[#EED084] hover:underline"
-                    >
-                      {draft.studioSettings.consentFormName || 'Consent Form PDF'}
-                    </a>
+                    {draft.studioSettings.consentFormUrl.startsWith('data:') ? (
+                      <a
+                        href={draft.studioSettings.consentFormUrl}
+                        download={draft.studioSettings.consentFormName || 'consent-form.pdf'}
+                        className="text-[#EED084] hover:underline"
+                      >
+                        {draft.studioSettings.consentFormName || 'Consent Form PDF'}
+                      </a>
+                    ) : (
+                      <a
+                        href={draft.studioSettings.consentFormUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="text-[#EED084] hover:underline"
+                      >
+                        {draft.studioSettings.consentFormName || 'Consent Form PDF'}
+                      </a>
+                    )}
                     <button
                       type="button"
                       onClick={() =>
@@ -1054,41 +1089,67 @@ export function AdminCmsPanel() {
                   key={artist.id}
                   className="space-y-2.5 border border-[#D4A857]/20 bg-[#06142B] p-4"
                 >
-                  <div className="grid gap-2.5 sm:grid-cols-2">
-                    <input
-                      type="text"
-                      value={artist.name}
-                      placeholder="Artist name"
-                      onChange={(e) =>
-                        mutateDraft((prev) => ({
-                          ...prev,
-                          scheduling: {
-                            ...prev.scheduling,
-                            artists: prev.scheduling.artists.map((a) =>
-                              a.id === artist.id ? { ...a, name: e.target.value } : a
-                            ),
-                          },
-                        }))
-                      }
-                      className="rounded-sm border border-[#D4A857]/30 bg-[#0B1F3D] px-2.5 py-1.5 text-xs text-[#F6EFE0]"
-                    />
-                    <input
-                      type="text"
-                      value={artist.specialtyLabel}
-                      placeholder="Specialty"
-                      onChange={(e) =>
-                        mutateDraft((prev) => ({
-                          ...prev,
-                          scheduling: {
-                            ...prev.scheduling,
-                            artists: prev.scheduling.artists.map((a) =>
-                              a.id === artist.id ? { ...a, specialtyLabel: e.target.value } : a
-                            ),
-                          },
-                        }))
-                      }
-                      className="rounded-sm border border-[#D4A857]/30 bg-[#0B1F3D] px-2.5 py-1.5 text-xs text-[#F6EFE0]"
-                    />
+                  <div className="grid gap-2.5 sm:grid-cols-3">
+                    <div>
+                      <label className="block text-[10px] text-[#C7B897]">Name</label>
+                      <input
+                        type="text"
+                        value={artist.name}
+                        placeholder="Artist name"
+                        onChange={(e) =>
+                          mutateDraft((prev) => ({
+                            ...prev,
+                            scheduling: {
+                              ...prev.scheduling,
+                              artists: prev.scheduling.artists.map((a) =>
+                                a.id === artist.id ? { ...a, name: e.target.value } : a
+                              ),
+                            },
+                          }))
+                        }
+                        className="mt-1 w-full rounded-sm border border-[#D4A857]/30 bg-[#0B1F3D] px-2.5 py-1.5 text-xs text-[#F6EFE0]"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[10px] text-[#C7B897]">Role</label>
+                      <input
+                        type="text"
+                        value={artist.role}
+                        placeholder="e.g. Lead Custom Tattoo Artist"
+                        onChange={(e) =>
+                          mutateDraft((prev) => ({
+                            ...prev,
+                            scheduling: {
+                              ...prev.scheduling,
+                              artists: prev.scheduling.artists.map((a) =>
+                                a.id === artist.id ? { ...a, role: e.target.value } : a
+                              ),
+                            },
+                          }))
+                        }
+                        className="mt-1 w-full rounded-sm border border-[#D4A857]/30 bg-[#0B1F3D] px-2.5 py-1.5 text-xs text-[#F6EFE0]"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[10px] text-[#C7B897]">Booking Specialty Label</label>
+                      <input
+                        type="text"
+                        value={artist.specialtyLabel}
+                        placeholder="Specialty"
+                        onChange={(e) =>
+                          mutateDraft((prev) => ({
+                            ...prev,
+                            scheduling: {
+                              ...prev.scheduling,
+                              artists: prev.scheduling.artists.map((a) =>
+                                a.id === artist.id ? { ...a, specialtyLabel: e.target.value } : a
+                              ),
+                            },
+                          }))
+                        }
+                        className="mt-1 w-full rounded-sm border border-[#D4A857]/30 bg-[#0B1F3D] px-2.5 py-1.5 text-xs text-[#F6EFE0]"
+                      />
+                    </div>
                   </div>
                   <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
                     <label className="inline-flex cursor-pointer items-center gap-2 text-[#C7B897]">
@@ -1222,31 +1283,60 @@ export function AdminCmsPanel() {
               </button>
             </div>
 
-            {draft.portfolioItems.map((item, idx) => (
+            {draft.portfolioItems.length === 0 ? (
+              <div className="border border-[#D4A857]/20 bg-[#0B1F3D]/60 p-8 text-center text-xs text-[#C7B897]">
+                No portfolio items yet. Click “Add Portfolio Item” to publish your first work.
+              </div>
+            ) : (
+              draft.portfolioItems.map((item, idx) => (
               <div
                 key={item.id}
                 className="grid gap-4 border border-[#D4A857]/25 bg-[#0B1F3D]/80 p-5 md:grid-cols-12"
               >
                 <div className="space-y-2 md:col-span-3">
-                  <img
-                    src={item.imageUrl}
-                    alt={item.alt}
-                    className="h-44 w-full border border-[#D4A857]/25 bg-[#06142B] object-cover"
-                  />
-                  <ImageUploadButton
-                    label="Swap Photo"
-                    busy={uploadingKey === item.id}
-                    onSelectFile={(file) =>
-                      handleUpload(item.id, file, (url) =>
-                        mutateDraft((prev) => ({
-                          ...prev,
-                          portfolioItems: prev.portfolioItems.map((p) =>
-                            p.id === item.id ? { ...p, imageUrl: url } : p
-                          ),
-                        }))
-                      )
-                    }
-                  />
+                  {item.imageUrl ? (
+                    <img
+                      src={item.imageUrl}
+                      alt={item.alt}
+                      className="h-44 w-full border border-[#D4A857]/25 bg-[#06142B] object-cover"
+                    />
+                  ) : (
+                    <div className="flex h-44 w-full items-center justify-center border border-[#D4A857]/25 bg-[#06142B] p-3 text-center text-[11px] text-[#C7B897]">
+                      No photo set
+                    </div>
+                  )}
+                  <div className="flex flex-wrap items-center gap-2">
+                    <ImageUploadButton
+                      label="Swap Photo"
+                      busy={uploadingKey === item.id}
+                      onSelectFile={(file) =>
+                        handleUpload(item.id, file, (url) =>
+                          mutateDraft((prev) => ({
+                            ...prev,
+                            portfolioItems: prev.portfolioItems.map((p) =>
+                              p.id === item.id ? { ...p, imageUrl: url } : p
+                            ),
+                          }))
+                        )
+                      }
+                    />
+                    {item.imageUrl && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          mutateDraft((prev) => ({
+                            ...prev,
+                            portfolioItems: prev.portfolioItems.map((p) =>
+                              p.id === item.id ? { ...p, imageUrl: '' } : p
+                            ),
+                          }))
+                        }
+                        className="inline-flex items-center gap-1 rounded-sm border border-[#F43F5E]/40 px-2.5 py-1.5 text-[11px] text-[#F43F5E] hover:bg-[#F43F5E]/10"
+                      >
+                        <Trash2 className="h-3 w-3" /> Clear Photo
+                      </button>
+                    )}
+                  </div>
                 </div>
 
                 <div className="grid gap-3 sm:grid-cols-2 md:col-span-9">
@@ -1304,6 +1394,22 @@ export function AdminCmsPanel() {
                     />
                   </div>
                   <div>
+                    <label className="block text-[11px] text-[#C7B897]">Artist</label>
+                    <input
+                      type="text"
+                      value={item.artist}
+                      onChange={(e) =>
+                        mutateDraft((prev) => ({
+                          ...prev,
+                          portfolioItems: prev.portfolioItems.map((p) =>
+                            p.id === item.id ? { ...p, artist: e.target.value } : p
+                          ),
+                        }))
+                      }
+                      className="mt-1 w-full rounded-sm border border-[#D4A857]/30 bg-[#06142B] px-2.5 py-1.5 text-xs text-[#F6EFE0]"
+                    />
+                  </div>
+                  <div className="sm:col-span-2">
                     <label className="block text-[11px] text-[#C7B897]">Placement</label>
                     <input
                       type="text"
@@ -1393,7 +1499,8 @@ export function AdminCmsPanel() {
                   </div>
                 </div>
               </div>
-            ))}
+              ))
+            )}
           </section>
         </div>
       )}
@@ -1431,25 +1538,49 @@ export function AdminCmsPanel() {
                 className="grid gap-4 border border-[#D4A857]/25 bg-[#0B1F3D]/80 p-5 md:grid-cols-12"
               >
                 <div className="space-y-2 md:col-span-3">
-                  <img
-                    src={item.imageUrl}
-                    alt={item.alt}
-                    className="h-40 w-full border border-[#D4A857]/25 bg-[#06142B] object-cover"
-                  />
-                  <ImageUploadButton
-                    label="Swap Photo"
-                    busy={uploadingKey === item.id}
-                    onSelectFile={(file) =>
-                      handleUpload(item.id, file, (url) =>
-                        mutateDraft((prev) => ({
-                          ...prev,
-                          healedGallery: prev.healedGallery.map((h) =>
-                            h.id === item.id ? { ...h, imageUrl: url } : h
-                          ),
-                        }))
-                      )
-                    }
-                  />
+                  {item.imageUrl ? (
+                    <img
+                      src={item.imageUrl}
+                      alt={item.alt}
+                      className="h-40 w-full border border-[#D4A857]/25 bg-[#06142B] object-cover"
+                    />
+                  ) : (
+                    <div className="flex h-40 w-full items-center justify-center border border-[#D4A857]/25 bg-[#06142B] p-3 text-center text-[11px] text-[#C7B897]">
+                      No photo set
+                    </div>
+                  )}
+                  <div className="flex flex-wrap items-center gap-2">
+                    <ImageUploadButton
+                      label="Swap Photo"
+                      busy={uploadingKey === item.id}
+                      onSelectFile={(file) =>
+                        handleUpload(item.id, file, (url) =>
+                          mutateDraft((prev) => ({
+                            ...prev,
+                            healedGallery: prev.healedGallery.map((h) =>
+                              h.id === item.id ? { ...h, imageUrl: url } : h
+                            ),
+                          }))
+                        )
+                      }
+                    />
+                    {item.imageUrl && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          mutateDraft((prev) => ({
+                            ...prev,
+                            healedGallery: prev.healedGallery.map((h) =>
+                              h.id === item.id ? { ...h, imageUrl: '' } : h
+                            ),
+                          }))
+                        }
+                        className="inline-flex items-center gap-1 rounded-sm border border-[#F43F5E]/40 px-2.5 py-1.5 text-[11px] text-[#F43F5E] hover:bg-[#F43F5E]/10"
+                      >
+                        <Trash2 className="h-3 w-3" /> Clear Photo
+                      </button>
+                    )}
+                  </div>
                 </div>
                 <div className="grid gap-3 sm:grid-cols-2 md:col-span-9">
                   <div>
@@ -1621,6 +1752,20 @@ export function AdminCmsPanel() {
                     )
                   }
                 />
+                {draft.about.artistImageUrl && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      mutateDraft((prev) => ({
+                        ...prev,
+                        about: { ...prev.about, artistImageUrl: '' },
+                      }))
+                    }
+                    className="inline-flex items-center gap-1 rounded-sm border border-[#F43F5E]/40 px-2.5 py-1.5 text-[11px] text-[#F43F5E] hover:bg-[#F43F5E]/10"
+                  >
+                    <Trash2 className="h-3 w-3" /> Clear Portrait
+                  </button>
+                )}
               </div>
               <div className="grid gap-3 sm:grid-cols-2">
                 <div>
@@ -1834,7 +1979,12 @@ export function AdminCmsPanel() {
             </button>
           </div>
 
-          {draft.faqItems.map((entry, idx) => (
+          {draft.faqItems.length === 0 ? (
+            <div className="border border-[#D4A857]/20 bg-[#0B1F3D]/60 p-8 text-center text-xs text-[#C7B897]">
+              No FAQ entries currently published. Click “Add FAQ Item” to create one.
+            </div>
+          ) : (
+            draft.faqItems.map((entry, idx) => (
             <div
               key={entry.id}
               className="space-y-3 border border-[#D4A857]/25 bg-[#0B1F3D]/80 p-5"
@@ -1930,7 +2080,8 @@ export function AdminCmsPanel() {
                 </button>
               </div>
             </div>
-          ))}
+            ))
+          )}
         </div>
       )}
     </div>

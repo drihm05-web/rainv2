@@ -19,6 +19,7 @@ import { useRouter } from '../lib/router.tsx';
 import {
   blockStudioSlot,
   completeBookingSession,
+  deleteAdminBooking,
   deleteAdminDisclosureForm,
   fetchAdminBookingDetail,
   fetchAdminBookings,
@@ -98,7 +99,7 @@ function StatusText({ status }: { status: BookingStatus }) {
 
 export function AdminPortalPage() {
   const { navigate } = useRouter();
-  const { cms } = useCms();
+  const { cms, refreshCms } = useCms();
   const [authReady, setAuthReady] = useState(false);
   const [adminEmail, setAdminEmail] = useState<string | null>(null);
   const [tab, setTab] = useState<AdminTab>('queue');
@@ -116,6 +117,7 @@ export function AdminPortalPage() {
   const [detail, setDetail] = useState<AdminBookingDetail | null>(null);
   const [detailLoading, setDetailLoading] = useState(false);
   const [rejectReason, setRejectReason] = useState('');
+  const [confirmDeleteBooking, setConfirmDeleteBooking] = useState<AdminBookingView | null>(null);
   const [actionBusy, setActionBusy] = useState(false);
   const [feedback, setFeedback] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
@@ -294,6 +296,12 @@ export function AdminPortalPage() {
   }, [authReady, navigate]);
 
   useEffect(() => {
+    if (cms.studioSettings.adminNotificationEmail) {
+      setNotifEmailInput(cms.studioSettings.adminNotificationEmail);
+    }
+  }, [cms.studioSettings.adminNotificationEmail]);
+
+  useEffect(() => {
     loadAuxiliary();
   }, [loadAuxiliary]);
 
@@ -446,6 +454,7 @@ export function AdminPortalPage() {
       const res = await saveAdminNotificationEmail(trimmed);
       setNotifEmailInput(res.adminNotificationEmail);
       setNotifRelayConfigured(res.emailRelayConfigured);
+      await refreshCms();
       setFeedback(`Saved admin notification email: ${res.adminNotificationEmail}`);
     } catch (err) {
       if (err instanceof Error && err.message === 'Authentication required.') {
@@ -468,6 +477,7 @@ export function AdminPortalPage() {
       if (res.recipient) {
         setNotifEmailInput(res.recipient);
       }
+      await refreshCms();
       setFeedback(`Test email dispatched via ${res.channel} to ${res.recipient}. Check your inbox/spam.`);
     } catch (err) {
       if (err instanceof Error && err.message === 'Authentication required.') {
@@ -477,6 +487,27 @@ export function AdminPortalPage() {
       setActionError(err instanceof Error ? err.message : 'Test email failed.');
     } finally {
       setNotifTesting(false);
+    }
+  };
+
+  const handleConfirmDeleteBooking = async () => {
+    if (!confirmDeleteBooking) return;
+    setActionError(null);
+    setFeedback(null);
+    setActionBusy(true);
+    try {
+      const res = await deleteAdminBooking(confirmDeleteBooking.id);
+      if (selectedId === confirmDeleteBooking.id) {
+        setSelectedId(null);
+        setDetail(null);
+      }
+      setConfirmDeleteBooking(null);
+      await Promise.all([loadBookings(), loadConfirmedBookings()]);
+      setFeedback(`Deleted booking ${res.reference} and freed its time slot.`);
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : 'Could not delete booking.');
+    } finally {
+      setActionBusy(false);
     }
   };
 
@@ -591,8 +622,7 @@ export function AdminPortalPage() {
       )
     : null;
 
-  const availableSlotTimes =
-    cms.scheduling.slotTimes.length > 0 ? cms.scheduling.slotTimes : BUSINESS_CONFIG.slotSchedule;
+  const availableSlotTimes = cms.scheduling.slotTimes;
   const availableArtists =
     cms.scheduling.artists.length > 0 ? cms.scheduling.artists : BUSINESS_CONFIG.artists;
 
@@ -955,6 +985,15 @@ export function AdminPortalPage() {
                         Client Track Page
                         <ExternalLink className="h-3 w-3" />
                       </a>
+                      <button
+                        type="button"
+                        disabled={actionBusy}
+                        onClick={() => setConfirmDeleteBooking(detail)}
+                        className="ml-auto inline-flex items-center gap-1.5 rounded-sm border border-[#F43F5E]/45 bg-[#F43F5E]/10 px-3 py-1.5 text-[11px] font-medium text-[#F43F5E] hover:bg-[#F43F5E]/20 disabled:opacity-50"
+                      >
+                        <Trash2 className="h-3 w-3" aria-hidden="true" />
+                        Delete Booking
+                      </button>
                     </div>
                   </div>
 
@@ -1358,39 +1397,78 @@ export function AdminPortalPage() {
                                 <Trash2 className="h-3.5 w-3.5" />
                               </button>
                             </div>
+                            {form.signatureSignedUrl && (
+                              <div className="max-w-[220px] overflow-hidden rounded-sm border border-[#D4A857]/25 bg-[#F6EFE0] p-1.5">
+                                <img
+                                  src={form.signatureSignedUrl}
+                                  alt={`Signature for ${form.bookingReference}`}
+                                  className="h-14 w-full object-contain"
+                                />
+                              </div>
+                            )}
                             <div className="flex flex-wrap items-center gap-3">
                               {form.fileUrl && (
-                                <a
-                                  href={form.fileUrl}
-                                  target="_blank"
-                                  rel="noopener noreferrer"
-                                  className="inline-flex items-center gap-1 text-[10px] text-[#EED084] hover:underline"
-                                >
-                                  Blank PDF ({form.fileName || 'PDF'})
-                                  <ExternalLink className="h-2.5 w-2.5" />
-                                </a>
+                                form.fileUrl.startsWith('data:') ? (
+                                  <a
+                                    href={form.fileUrl}
+                                    download={form.fileName || 'Consent-Form.pdf'}
+                                    className="inline-flex items-center gap-1 text-[10px] text-[#EED084] hover:underline"
+                                  >
+                                    Blank PDF ({form.fileName || 'PDF'})
+                                  </a>
+                                ) : (
+                                  <a
+                                    href={form.fileUrl}
+                                    target="_blank"
+                                    rel="noopener noreferrer"
+                                    className="inline-flex items-center gap-1 text-[10px] text-[#EED084] hover:underline"
+                                  >
+                                    Blank PDF ({form.fileName || 'PDF'})
+                                    <ExternalLink className="h-2.5 w-2.5" />
+                                  </a>
+                                )
                               )}
                               {form.signatureSignedUrl && (
-                                <a
-                                  href={form.signatureSignedUrl}
-                                  target="_blank"
-                                  rel="noopener noreferrer"
-                                  className="inline-flex items-center gap-1 text-[10px] text-[#34D399] hover:underline"
-                                >
-                                  Signature PNG (5m)
-                                  <ExternalLink className="h-2.5 w-2.5" />
-                                </a>
+                                form.signatureSignedUrl.startsWith('data:') ? (
+                                  <a
+                                    href={form.signatureSignedUrl}
+                                    download={`signature-${form.bookingReference}.png`}
+                                    className="inline-flex items-center gap-1 text-[10px] text-[#34D399] hover:underline"
+                                  >
+                                    Download Signature PNG
+                                  </a>
+                                ) : (
+                                  <a
+                                    href={form.signatureSignedUrl}
+                                    target="_blank"
+                                    rel="noopener noreferrer"
+                                    className="inline-flex items-center gap-1 text-[10px] text-[#34D399] hover:underline"
+                                  >
+                                    Signature PNG (5m)
+                                    <ExternalLink className="h-2.5 w-2.5" />
+                                  </a>
+                                )
                               )}
                               {form.signedDocumentUrl && (
-                                <a
-                                  href={form.signedDocumentUrl}
-                                  target="_blank"
-                                  rel="noopener noreferrer"
-                                  className="inline-flex items-center gap-1 text-[10px] text-[#34D399] hover:underline"
-                                >
-                                  Signed Copy (5m)
-                                  <ExternalLink className="h-2.5 w-2.5" />
-                                </a>
+                                form.signedDocumentUrl.startsWith('data:') ? (
+                                  <a
+                                    href={form.signedDocumentUrl}
+                                    download={`signed-copy-${form.bookingReference}`}
+                                    className="inline-flex items-center gap-1 text-[10px] text-[#34D399] hover:underline"
+                                  >
+                                    Download Signed Copy
+                                  </a>
+                                ) : (
+                                  <a
+                                    href={form.signedDocumentUrl}
+                                    target="_blank"
+                                    rel="noopener noreferrer"
+                                    className="inline-flex items-center gap-1 text-[10px] text-[#34D399] hover:underline"
+                                  >
+                                    Signed Copy (5m)
+                                    <ExternalLink className="h-2.5 w-2.5" />
+                                  </a>
+                                )
                               )}
                             </div>
                             <label className="mt-1 inline-flex cursor-pointer items-center gap-1.5 rounded-sm border border-[#D4A857]/30 px-2 py-1 text-[10px] text-[#EED084] hover:border-[#EED084]">
@@ -1700,6 +1778,47 @@ export function AdminPortalPage() {
         {/* SITE CMS & SETTINGS TAB */}
         {tab === 'cms' && <AdminCmsPanel />}
       </div>
+
+      {/* Delete Booking Confirmation Modal (never uses window.confirm) */}
+      {confirmDeleteBooking && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="Confirm Booking Deletion"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm"
+        >
+          <div className="w-full max-w-md border border-[#F43F5E]/45 bg-[#0B1F3D] p-6 text-xs text-[#F6EFE0] shadow-2xl">
+            <h3 className="font-display text-lg font-semibold text-[#F43F5E]">
+              Delete Booking {confirmDeleteBooking.reference}?
+            </h3>
+            <p className="mt-2 leading-relaxed text-[#C7B897]">
+              This will permanently remove <strong className="text-[#F6EFE0]">{confirmDeleteBooking.clientName}</strong>’s booking for{' '}
+              <span className="font-mono text-[#EED084]">
+                {confirmDeleteBooking.slotDate} at {confirmDeleteBooking.slotTime}
+              </span>
+              , free that calendar slot for new clients, and remove attached private uploads and disclosure forms.
+            </p>
+            <div className="mt-5 flex justify-end gap-2.5">
+              <button
+                type="button"
+                disabled={actionBusy}
+                onClick={() => setConfirmDeleteBooking(null)}
+                className="rounded-sm border border-[#D4A857]/35 px-4 py-2 text-xs text-[#C7B897] hover:text-[#F6EFE0]"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={actionBusy}
+                onClick={handleConfirmDeleteBooking}
+                className="rounded-sm bg-[#F43F5E] px-4 py-2 text-xs font-semibold text-white hover:bg-[#F43F5E]/90 disabled:opacity-60"
+              >
+                {actionBusy ? 'Deleting…' : 'Permanently Delete'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

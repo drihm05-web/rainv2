@@ -18,24 +18,26 @@ export function AboutPreviewContent({
       {/* Matching Hero Framing with Editable Background + Artist Portrait */}
       <section className="relative overflow-hidden border-b border-[#D4A857]/25 bg-[#06142B]">
         <div className="absolute inset-0">
-          {about.heroMediaType === 'video' ? (
-            <video
-              key={about.heroBackgroundUrl}
-              src={about.heroBackgroundUrl}
-              autoPlay
-              loop
-              muted
-              playsInline
-              className="h-full w-full object-cover object-center opacity-45"
-            />
-          ) : (
-            <img
-              src={about.heroBackgroundUrl}
-              alt="RainSmiles Ink studio background"
-              referrerPolicy="no-referrer"
-              className="h-full w-full object-cover object-center opacity-45"
-            />
-          )}
+          {about.heroBackgroundUrl ? (
+            about.heroMediaType === 'video' ? (
+              <video
+                key={about.heroBackgroundUrl}
+                src={about.heroBackgroundUrl}
+                autoPlay
+                loop
+                muted
+                playsInline
+                className="h-full w-full object-cover object-center opacity-45"
+              />
+            ) : (
+              <img
+                src={about.heroBackgroundUrl}
+                alt="RainSmiles Ink studio background"
+                referrerPolicy="no-referrer"
+                className="h-full w-full object-cover object-center opacity-45"
+              />
+            )
+          ) : null}
           <div
             aria-hidden="true"
             className="absolute inset-0 bg-gradient-to-r from-[#06142B] via-[#06142B]/88 to-[#06142B]/55"
@@ -65,21 +67,29 @@ export function AboutPreviewContent({
             <p className="mt-3 font-editorial text-xl italic text-[#EED084]">
               {BUSINESS_CONFIG.primaryTagline}
             </p>
-            <p className="mt-4 max-w-xl text-sm leading-relaxed text-[#C7B897]">
-              {about.introSubtitle}
-            </p>
+            {about.introSubtitle && (
+              <p className="mt-4 max-w-xl text-sm leading-relaxed text-[#C7B897]">
+                {about.introSubtitle}
+              </p>
+            )}
           </div>
 
           {/* Editorial Artist Portrait Frame with Æ Monogram Styling */}
           <div className="md:col-span-5 md:flex md:justify-end">
             <figure className="relative w-full max-w-[290px] overflow-hidden border border-[#D4A857]/45 bg-[#0B1F3D] shadow-2xl">
-              <div className="relative aspect-[4/5] w-full overflow-hidden">
-                <img
-                  src={about.artistImageUrl}
-                  alt={about.artistImageAlt}
-                  referrerPolicy="no-referrer"
-                  className="h-full w-full object-cover"
-                />
+              <div className="relative aspect-[4/5] w-full overflow-hidden bg-[#06142B]">
+                {about.artistImageUrl ? (
+                  <img
+                    src={about.artistImageUrl}
+                    alt={about.artistImageAlt}
+                    referrerPolicy="no-referrer"
+                    className="h-full w-full object-cover"
+                  />
+                ) : (
+                  <div className="flex h-full w-full items-center justify-center font-editorial text-5xl italic text-[#EED084]/45">
+                    Æ
+                  </div>
+                )}
                 <div className="absolute inset-0 bg-gradient-to-t from-[#06142B]/90 via-transparent to-transparent" />
                 <span
                   aria-hidden="true"
@@ -96,7 +106,9 @@ export function AboutPreviewContent({
                 <p className="font-display text-sm font-semibold tracking-[0.08em] text-[#EED084]">
                   {BUSINESS_CONFIG.artistName}
                 </p>
-                <p className="mt-0.5 text-[11px] text-[#C7B897]">{about.artistTitle}</p>
+                {about.artistTitle && (
+                  <p className="mt-0.5 text-[11px] text-[#C7B897]">{about.artistTitle}</p>
+                )}
               </figcaption>
             </figure>
           </div>
@@ -193,9 +205,11 @@ export function AboutPreviewContent({
               Actively Seeking Partnerships
             </span>
           </div>
-          <p className="mt-4 text-sm leading-relaxed text-[#C7B897]">
-            {about.partnershipsDisclaimer}
-          </p>
+          {about.partnershipsDisclaimer && (
+            <p className="mt-4 text-sm leading-relaxed text-[#C7B897]">
+              {about.partnershipsDisclaimer}
+            </p>
+          )}
           <ul className="mt-6 grid gap-4 sm:grid-cols-2">
             {BUSINESS_CONFIG.partnershipTargets.map((target) => (
               <li

@@ -33,7 +33,10 @@ export function CmsProvider({ children }: { children: ReactNode }) {
 
   const refreshCms = useCallback(async () => {
     try {
-      const res = await fetch('/api/cms', { headers: { Accept: 'application/json' } });
+      const res = await fetch('/api/cms', {
+        cache: 'no-store',
+        headers: { Accept: 'application/json' },
+      });
       if (!res.ok) return;
       const data = (await res.json()) as CmsContent;
       if (data && typeof data === 'object' && data.home && Array.isArray(data.portfolioItems)) {

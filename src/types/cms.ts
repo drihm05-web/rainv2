@@ -62,6 +62,7 @@ export interface StudioSettings {
   businessRegNumber: string; // displayed in footer
   consentFormUrl: string;
   consentFormName: string;
+  googleCalendarClientId: string;
 }
 
 export interface StudioScheduling {
