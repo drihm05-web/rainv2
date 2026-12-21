@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState, type ChangeEvent, type FormEvent } from 'react';
 import {
+  Camera,
   CheckCircle2,
   FileDown,
   FileSignature,
@@ -17,7 +18,9 @@ import { useClientAuth } from '../context/ClientAuthContext.tsx';
 import {
   acknowledgeDisclosureForm,
   fetchClientBookings,
+  fetchClientHealedPhotos,
   respondToQuote,
+  submitClientHealedPhoto,
   uploadClientSignedDisclosure,
   uploadDepositProof,
   uploadFinalBalanceProof,
@@ -26,16 +29,12 @@ import type {
   ClientBookingStatusView,
   DisclosureFormRecord,
   DisclosureSignedFields,
+  HealedPhotoSubmission,
 } from '../types/studio.ts';
-import {
-  MediaMiniEditorModal,
-  type MediaEditorContextHint,
-  type MediaMiniEditorResult,
-} from '../components/MediaMiniEditorModal.tsx';
 import { QuoteTemplate } from '../components/QuoteTemplate.tsx';
 import { SignatureCanvas } from '../components/SignatureCanvas.tsx';
 import { buildClientWhatsAppHref } from '../components/WhatsAppButton.tsx';
-import { downloadBrandedDisclosurePdf } from '../utils/disclosurePdf.ts';
+import { useToast } from '../components/StatusToast.tsx';
 
 function fileToBase64(file: File): Promise<string> {
   return new Promise((resolve, reject) => {
@@ -59,7 +58,7 @@ const STATUS_BADGE: Record<string, { label: string; color: string }> = {
   cancelled: { label: 'Cancelled', color: 'text-[#F43F5E]' },
 };
 
-type AccountTab = 'bookings' | 'files' | 'profile';
+type AccountTab = 'bookings' | 'files' | 'healed' | 'profile';
 
 interface AccountPageProps {
   onOpenBooking: () => void;
@@ -86,9 +85,18 @@ export function AccountPage({ onOpenBooking }: AccountPageProps) {
   const [disclosures, setDisclosures] = useState<DisclosureFormRecord[]>([]);
   const [dataLoading, setDataLoading] = useState(false);
   const [busyRef, setBusyRef] = useState<string | null>(null);
+  const { showToast } = useToast();
   const [feedback, setFeedback] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [declineNotes, setDeclineNotes] = useState<Record<string, string>>({});
+
+  useEffect(() => {
+    if (feedback) showToast(feedback, 'success');
+  }, [feedback, showToast]);
+
+  useEffect(() => {
+    if (error) showToast(error, 'error');
+  }, [error, showToast]);
 
   // Disclosure signing state (Path A: Digital canvas + structured fields + attestation)
   const [sigInputs, setSigInputs] = useState<Record<string, string>>({});
@@ -98,27 +106,35 @@ export function AccountPage({ onOpenBooking }: AccountPageProps) {
   const [fieldsMap, setFieldsMap] = useState<Record<string, DisclosureSignedFields>>({});
   const [pdfBusyId, setPdfBusyId] = useState<string | null>(null);
 
-  // Mini-editor pending upload state
-  const [pendingUpload, setPendingUpload] = useState<{
-    file: File;
-    title: string;
-    contextHint: MediaEditorContextHint;
-    applyFile: (finalFile: File) => Promise<void>;
-  } | null>(null);
+  // Healed tattoo photo submissions state
+  const [healedPhotos, setHealedPhotos] = useState<HealedPhotoSubmission[]>([]);
+  const [healedFile, setHealedFile] = useState<File | null>(null);
+  const [healedTitle, setHealedTitle] = useState('');
+  const [healedTimeframe, setHealedTimeframe] = useState('Healed 6 weeks');
+  const [healedCaption, setHealedCaption] = useState('');
+  const [healedRef, setHealedRef] = useState('');
+  const [healedBusy, setHealedBusy] = useState(false);
 
   const loadAccountData = useCallback(async () => {
     if (!client) return;
     setDataLoading(true);
     try {
-      const data = await fetchClientBookings();
+      const [data, healed] = await Promise.all([
+        fetchClientBookings(),
+        fetchClientHealedPhotos().catch(() => ({ items: [] })),
+      ]);
       setBookings(data.bookings);
       setDisclosures(data.disclosures);
+      setHealedPhotos(healed.items);
+      if (!healedRef && data.bookings[0]?.reference) {
+        setHealedRef(data.bookings[0].reference);
+      }
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Unable to load your account records.');
     } finally {
       setDataLoading(false);
     }
-  }, [client]);
+  }, [client, healedRef]);
 
   useEffect(() => {
     loadAccountData();
@@ -205,16 +221,7 @@ export function AccountPage({ onOpenBooking }: AccountPageProps) {
       setError(`File must be ${BUSINESS_CONFIG.bookingPolicy.maxFileSizeLabel} or smaller.`);
       return;
     }
-    if (file.type === 'application/pdf') {
-      await executeProofUpload(file, ref, kind);
-      return;
-    }
-    setPendingUpload({
-      file,
-      title: `${kind === 'deposit' ? '50% Deposit' : 'Final Balance'} Proof of Payment (${ref})`,
-      contextHint: 'receipt',
-      applyFile: (finalFile) => executeProofUpload(finalFile, ref, kind),
-    });
+    await executeProofUpload(file, ref, kind);
   };
 
   const updateDiscField = <K extends keyof DisclosureSignedFields>(
@@ -324,41 +331,39 @@ export function AccountPage({ onOpenBooking }: AccountPageProps) {
       setError(`File must be ${BUSINESS_CONFIG.bookingPolicy.maxFileSizeLabel} or smaller.`);
       return;
     }
-    if (file.type === 'application/pdf') {
-      await executeSignedFileUpload(file, disc);
-      return;
-    }
-    setPendingUpload({
-      file,
-      title: `Signed Disclosure Copy (${disc.bookingReference})`,
-      contextHint: 'disclosure',
-      applyFile: (finalFile) => executeSignedFileUpload(finalFile, disc),
-    });
+    await executeSignedFileUpload(file, disc);
+  };
+
+  const buildPdfPayload = (disc?: DisclosureFormRecord) => {
+    if (!client) return null;
+    const matchingBooking = disc
+      ? bookings.find((b) => b.reference.toLowerCase() === disc.bookingReference.toLowerCase())
+      : bookings[0];
+    return {
+      disclosure: disc || undefined,
+      reference: disc?.bookingReference || matchingBooking?.reference,
+      clientName: `${client.firstName} ${client.lastName}`.trim(),
+      clientEmail: client.email,
+      clientPhone: client.phone,
+      dateOfBirth: client.dateOfBirth,
+      artistName: matchingBooking?.artistName || BUSINESS_CONFIG.artistName,
+      slotDate: matchingBooking?.slotDate,
+      slotTime: matchingBooking?.slotTime,
+      placement: matchingBooking?.placement,
+      businessRegNumber: cms.studioSettings.businessRegNumber,
+      signatureImageDataUrl: disc?.signatureSignedUrl || null,
+      signedFields: disc?.signedFields || null,
+    };
   };
 
   const handleDownloadBrandedPdf = async (disc?: DisclosureFormRecord) => {
-    if (!client) return;
+    const payload = buildPdfPayload(disc);
+    if (!payload) return;
     const key = disc?.id || 'global-template';
     setPdfBusyId(key);
     try {
-      const matchingBooking = disc
-        ? bookings.find((b) => b.reference.toLowerCase() === disc.bookingReference.toLowerCase())
-        : bookings[0];
-      await downloadBrandedDisclosurePdf({
-        disclosure: disc || undefined,
-        reference: disc?.bookingReference || matchingBooking?.reference,
-        clientName: `${client.firstName} ${client.lastName}`.trim(),
-        clientEmail: client.email,
-        clientPhone: client.phone,
-        dateOfBirth: client.dateOfBirth,
-        artistName: matchingBooking?.artistName || BUSINESS_CONFIG.artistName,
-        slotDate: matchingBooking?.slotDate,
-        slotTime: matchingBooking?.slotTime,
-        placement: matchingBooking?.placement,
-        businessRegNumber: cms.studioSettings.businessRegNumber,
-        signatureImageDataUrl: disc?.signatureSignedUrl || null,
-        signedFields: disc?.signedFields || null,
-      });
+      const { downloadBrandedDisclosurePdf } = await import('../utils/disclosurePdf.ts');
+      await downloadBrandedDisclosurePdf(payload);
     } catch {
       setError('Could not generate disclosure PDF right now.');
     } finally {
@@ -366,11 +371,65 @@ export function AccountPage({ onOpenBooking }: AccountPageProps) {
     }
   };
 
-  const handleMiniEditorConfirm = async (result: MediaMiniEditorResult) => {
-    const task = pendingUpload;
-    setPendingUpload(null);
-    if (!task) return;
-    await task.applyFile(result.file);
+  const handlePrintBrandedPdf = async (disc?: DisclosureFormRecord) => {
+    const payload = buildPdfPayload(disc);
+    if (!payload) return;
+    const key = `print-${disc?.id || 'global-template'}`;
+    setPdfBusyId(key);
+    try {
+      const { printBrandedDisclosurePdf } = await import('../utils/disclosurePdf.ts');
+      await printBrandedDisclosurePdf(payload);
+    } catch {
+      setError('Could not open the disclosure form for printing. Try downloading the PDF instead.');
+    } finally {
+      setPdfBusyId(null);
+    }
+  };
+
+  const handleHealedFileSelect = (e: ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0] || null;
+    e.target.value = '';
+    if (!file) return;
+    if (!['image/jpeg', 'image/png'].includes(file.type)) {
+      setError('Please upload a JPG or PNG photo of your healed tattoo.');
+      return;
+    }
+    if (file.size > BUSINESS_CONFIG.bookingPolicy.maxFileSizeBytes) {
+      setError(`Photo must be ${BUSINESS_CONFIG.bookingPolicy.maxFileSizeLabel} or smaller.`);
+      return;
+    }
+    setError(null);
+    setHealedFile(file);
+  };
+
+  const handleHealedSubmit = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!healedFile) {
+      setError('Please select a healed tattoo photo to send to the studio.');
+      return;
+    }
+    setHealedBusy(true);
+    setError(null);
+    setFeedback(null);
+    try {
+      const base64Data = await fileToBase64(healedFile);
+      const created = await submitClientHealedPhoto({
+        photo: { name: healedFile.name, mimeType: healedFile.type, base64Data },
+        title: healedTitle.trim() || 'Healed Custom Piece',
+        timeframe: healedTimeframe.trim() || 'Healed 6 weeks',
+        caption: healedCaption.trim(),
+        bookingReference: healedRef.trim() || bookings[0]?.reference || 'Portfolio',
+      });
+      setHealedPhotos((prev) => [created, ...prev]);
+      setHealedFile(null);
+      setHealedTitle('');
+      setHealedCaption('');
+      setFeedback('Thank you! Your healed tattoo photo was sent to RainSmiles Ink for gallery review.');
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to upload healed tattoo photo.');
+    } finally {
+      setHealedBusy(false);
+    }
   };
 
   if (authLoading) {
@@ -611,6 +670,7 @@ export function AccountPage({ onOpenBooking }: AccountPageProps) {
             id: 'files' as const,
             label: `Files / Documents (${disclosures.length})${pendingDisclosureCount > 0 ? ` · ${pendingDisclosureCount} Action` : ''}`,
           },
+          { id: 'healed' as const, label: `Healed Photos (${healedPhotos.length})` },
           { id: 'profile' as const, label: 'Profile & POPIA' },
         ].map((item) => (
           <button
@@ -629,7 +689,11 @@ export function AccountPage({ onOpenBooking }: AccountPageProps) {
       </nav>
 
       {feedback && (
-        <div className="mt-6 flex items-center gap-2 border border-[#10B981]/40 bg-[#10B981]/10 px-4 py-3 text-xs text-[#F6EFE0]">
+        <div
+          role="status"
+          aria-live="polite"
+          className="mt-6 flex items-center gap-2 border border-[#10B981]/40 bg-[#10B981]/10 px-4 py-3 text-xs text-[#F6EFE0]"
+        >
           <CheckCircle2 className="h-4 w-4 shrink-0 text-[#10B981]" aria-hidden="true" />
           {feedback}
         </div>
@@ -884,11 +948,19 @@ export function AccountPage({ onOpenBooking }: AccountPageProps) {
           {/* Branded RainSmiles Ink Consent Banner */}
           <div className="flex flex-wrap items-center justify-between gap-4 border border-[#D4A857]/35 bg-[#051024] p-5 text-xs text-[#C7B897]">
             <div className="flex items-start gap-3">
-              <img
-                src="/assets/rainsmiles-flower-icon.png"
-                alt="RainSmiles Ink flower emblem"
-                className="h-11 w-11 shrink-0 object-contain"
-              />
+              <picture className="h-11 w-11 shrink-0">
+                <source
+                  srcSet="/assets/rainsmiles-flower-icon-272.webp 1x, /assets/rainsmiles-flower-icon-544.webp 2x"
+                  type="image/webp"
+                />
+                <img
+                  src="/assets/rainsmiles-flower-icon.png"
+                  alt="RainSmiles Ink flower emblem"
+                  width={44}
+                  height={32}
+                  className="h-11 w-11 object-contain"
+                />
+              </picture>
               <div>
                 <p className="font-display text-sm font-semibold tracking-[0.06em] text-[#EED084]">
                   {BUSINESS_CONFIG.legalName} — Disclosure &amp; Consent Vault
@@ -897,7 +969,7 @@ export function AccountPage({ onOpenBooking }: AccountPageProps) {
                   {BUSINESS_CONFIG.primaryTagline} · &ldquo;{BUSINESS_CONFIG.closingMotif}&rdquo;
                 </p>
                 <p className="mt-1.5 leading-relaxed">
-                  Complete assigned forms digitally on the website (fields + drawn signature + typed attestation), or download the printable branded PDF to sign by hand and upload a clear photo/scan. All documents use short-lived private signed storage links.
+                  Complete assigned forms digitally on the website (fields + drawn signature + typed attestation), or download/print the branded PDF to sign by hand and upload a clear photo/scan. All documents use short-lived private signed storage links.
                 </p>
               </div>
             </div>
@@ -909,7 +981,16 @@ export function AccountPage({ onOpenBooking }: AccountPageProps) {
                 className="inline-flex shrink-0 items-center gap-1.5 rounded-sm bg-[#D4A857] px-3.5 py-2 font-semibold text-[#06142B] hover:bg-[#EED084] disabled:opacity-50"
               >
                 <FileDown className="h-3.5 w-3.5" aria-hidden="true" />
-                {pdfBusyId === 'global-template' ? 'Generating PDF…' : 'Download Branded Studio PDF'}
+                {pdfBusyId === 'global-template' ? 'Generating PDF…' : 'Download Blank PDF'}
+              </button>
+              <button
+                type="button"
+                disabled={pdfBusyId === 'print-global-template'}
+                onClick={() => handlePrintBrandedPdf()}
+                className="inline-flex shrink-0 items-center gap-1.5 rounded-sm border border-[#D4A857]/45 px-3 py-2 font-semibold text-[#EED084] hover:border-[#EED084] disabled:opacity-50"
+              >
+                <Printer className="h-3.5 w-3.5" aria-hidden="true" />
+                {pdfBusyId === 'print-global-template' ? 'Preparing…' : 'Print Blank Form'}
               </button>
               {cms.studioSettings.consentFormUrl && (
                 cms.studioSettings.consentFormUrl.startsWith('data:') ? (
@@ -1026,11 +1107,16 @@ export function AccountPage({ onOpenBooking }: AccountPageProps) {
 
                       <button
                         type="button"
-                        onClick={() => window.print()}
-                        className="inline-flex items-center gap-1.5 rounded-sm border border-[#D4A857]/25 px-3 py-1.5 text-[#C7B897] hover:text-[#F6EFE0]"
+                        disabled={pdfBusyId === `print-${disc.id}`}
+                        onClick={() => handlePrintBrandedPdf(disc)}
+                        className="inline-flex items-center gap-1.5 rounded-sm border border-[#D4A857]/35 px-3 py-1.5 text-[#EED084] hover:border-[#EED084] disabled:opacity-50"
                       >
                         <Printer className="h-3.5 w-3.5" aria-hidden="true" />
-                        Print Page
+                        {pdfBusyId === `print-${disc.id}`
+                          ? 'Preparing…'
+                          : isAck
+                            ? 'Print Signed Form'
+                            : 'Print Blank Form'}
                       </button>
                     </div>
 
@@ -1360,13 +1446,150 @@ export function AccountPage({ onOpenBooking }: AccountPageProps) {
           </p>
         </section>
       )}
-      <MediaMiniEditorModal
-        file={pendingUpload?.file || null}
-        title={pendingUpload?.title}
-        contextHint={pendingUpload?.contextHint}
-        onCancel={() => setPendingUpload(null)}
-        onConfirm={handleMiniEditorConfirm}
-      />
+      {/* TAB 3: SHARE HEALED TATTOO PHOTOS */}
+      {activeTab === 'healed' && (
+        <section className="mt-8 space-y-6">
+          <form
+            onSubmit={handleHealedSubmit}
+            className="space-y-4 border border-[#D4A857]/30 bg-[#0B1F3D]/85 p-6 text-xs"
+          >
+            <div className="border-b border-[#D4A857]/15 pb-3">
+              <p className="flex items-center gap-2 font-display text-base font-semibold text-[#EED084]">
+                <Camera className="h-4 w-4 text-[#D4A857]" aria-hidden="true" />
+                Share Your Healed Tattoo With RainSmiles Ink
+              </p>
+              <p className="mt-1 text-[#C7B897]">
+                Once your tattoo has healed (typically 4–6 weeks), upload a clear daylight photo so our studio can feature it in the Aftercare &amp; Healed Gallery.
+              </p>
+            </div>
+
+            <div className="grid gap-3 sm:grid-cols-2">
+              <div>
+                <label htmlFor="healed-ref" className="block text-[#C7B897]">
+                  Booking Reference (Optional)
+                </label>
+                <input
+                  id="healed-ref"
+                  type="text"
+                  value={healedRef}
+                  onChange={(e) => setHealedRef(e.target.value)}
+                  placeholder="e.g. Tattoo-482910"
+                  className="mt-1 w-full rounded-sm border border-[#D4A857]/30 bg-[#06142B] px-3 py-2 font-mono text-[#F6EFE0]"
+                />
+              </div>
+              <div>
+                <label htmlFor="healed-timeframe" className="block text-[#C7B897]">
+                  Healing Timeframe
+                </label>
+                <input
+                  id="healed-timeframe"
+                  type="text"
+                  value={healedTimeframe}
+                  onChange={(e) => setHealedTimeframe(e.target.value)}
+                  placeholder="e.g. Healed 6 weeks"
+                  className="mt-1 w-full rounded-sm border border-[#D4A857]/30 bg-[#06142B] px-3 py-2 text-[#F6EFE0]"
+                />
+              </div>
+              <div className="sm:col-span-2">
+                <label htmlFor="healed-title" className="block text-[#C7B897]">
+                  Tattoo Title / Placement
+                </label>
+                <input
+                  id="healed-title"
+                  type="text"
+                  value={healedTitle}
+                  onChange={(e) => setHealedTitle(e.target.value)}
+                  placeholder="e.g. Fine-line Lotus — Inner Forearm"
+                  className="mt-1 w-full rounded-sm border border-[#D4A857]/30 bg-[#06142B] px-3 py-2 text-[#F6EFE0]"
+                />
+              </div>
+              <div className="sm:col-span-2">
+                <label htmlFor="healed-caption" className="block text-[#C7B897]">
+                  Notes or Healing Experience (Optional)
+                </label>
+                <textarea
+                  id="healed-caption"
+                  rows={2}
+                  value={healedCaption}
+                  onChange={(e) => setHealedCaption(e.target.value)}
+                  placeholder="Share how it healed or a short testimonial…"
+                  className="mt-1 w-full rounded-sm border border-[#D4A857]/30 bg-[#06142B] px-3 py-2 text-[#F6EFE0]"
+                />
+              </div>
+            </div>
+
+            <label
+              htmlFor="healed-photo-input"
+              className="flex cursor-pointer items-center justify-center gap-2 rounded-sm border border-dashed border-[#D4A857]/55 bg-[#06142B]/70 px-4 py-4 text-[#EED084] hover:border-[#EED084]"
+            >
+              <Upload className="h-4 w-4 shrink-0" aria-hidden="true" />
+              <span>
+                {healedFile
+                  ? `Selected: ${healedFile.name}`
+                  : 'Choose Healed Tattoo Photo (JPG or PNG, max 5 MB)'}
+              </span>
+            </label>
+            <input
+              id="healed-photo-input"
+              type="file"
+              accept="image/jpeg,image/png"
+              onChange={handleHealedFileSelect}
+              className="sr-only"
+            />
+
+            <button
+              type="submit"
+              disabled={healedBusy || !healedFile}
+              className="rounded-sm bg-[#D4A857] px-5 py-2.5 text-xs font-semibold tracking-[0.08em] text-[#06142B] hover:bg-[#EED084] disabled:opacity-50"
+            >
+              {healedBusy ? 'SENDING PHOTO…' : 'SEND HEALED PHOTO TO STUDIO'}
+            </button>
+          </form>
+
+          {healedPhotos.length === 0 ? (
+            <div className="border border-[#D4A857]/20 bg-[#0B1F3D]/50 p-8 text-center text-xs text-[#C7B897]">
+              No healed tattoo photos submitted yet.
+            </div>
+          ) : (
+            <div className="grid gap-4 sm:grid-cols-2">
+              {healedPhotos.map((item) => (
+                <div
+                  key={item.id}
+                  className="overflow-hidden border border-[#D4A857]/25 bg-[#0B1F3D]/80 text-xs"
+                >
+                  {item.previewSignedUrl && (
+                    <img
+                      src={item.previewSignedUrl}
+                      alt={item.title}
+                      className="h-48 w-full object-cover"
+                    />
+                  )}
+                  <div className="space-y-1.5 p-4">
+                    <div className="flex items-start justify-between gap-2">
+                      <p className="font-display text-sm font-semibold text-[#F6EFE0]">
+                        {item.title}
+                      </p>
+                      <span
+                        className={`rounded-sm border px-2 py-0.5 font-mono text-[10px] uppercase ${
+                          item.status === 'published'
+                            ? 'border-[#10B981]/50 bg-[#10B981]/15 text-[#34D399]'
+                            : 'border-[#F59E0B]/50 bg-[#F59E0B]/15 text-[#EED084]'
+                        }`}
+                      >
+                        {item.status === 'published' ? 'Published' : 'Pending Review'}
+                      </span>
+                    </div>
+                    <p className="font-mono text-[11px] text-[#D4A857]">
+                      {item.timeframe} · Ref: {item.bookingReference}
+                    </p>
+                    {item.caption && <p className="text-[#C7B897]">{item.caption}</p>}
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+        </section>
+      )}
     </article>
   );
 }

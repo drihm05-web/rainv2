@@ -624,9 +624,9 @@ export function MediaMiniEditorModal({
       aria-modal="true"
       aria-label={title || (isVideo ? 'Video Trim & Poster Editor' : 'Image Crop & Adjust Editor')}
       data-native-cursor="true"
-      className="fixed inset-0 z-[70] flex items-center justify-center bg-black/80 p-3 backdrop-blur-sm sm:p-5"
+      className="fixed inset-0 z-[70] flex items-end justify-center bg-black/80 p-0 backdrop-blur-sm sm:items-center sm:p-5"
     >
-      <div className="flex max-h-[94vh] w-full max-w-4xl flex-col overflow-hidden border border-[#D4A857]/45 bg-[#0B1F3D] text-[#F6EFE0] shadow-[0_28px_80px_rgba(0,0,0,0.8)]">
+      <div className="animate-sheet-up flex max-h-[92dvh] w-full max-w-4xl flex-col overflow-hidden rounded-t-lg border border-[#D4A857]/45 bg-[#0B1F3D] pb-[env(safe-area-inset-bottom,0px)] text-[#F6EFE0] shadow-[0_28px_80px_rgba(0,0,0,0.8)] sm:max-h-[94dvh] sm:rounded-none sm:pb-0">
         {/* Header */}
         <div className="flex items-center justify-between border-b border-[#D4A857]/25 bg-[#051024] px-5 py-3.5">
           <div>
@@ -642,7 +642,7 @@ export function MediaMiniEditorModal({
             disabled={busy}
             onClick={onCancel}
             aria-label="Close media editor"
-            className="rounded-sm p-1 text-[#C7B897] hover:text-[#F6EFE0]"
+            className="inline-flex h-11 w-11 min-h-[44px] min-w-[44px] items-center justify-center rounded-sm text-[#C7B897] hover:text-[#F6EFE0]"
           >
             <X className="h-4 w-4" />
           </button>

@@ -86,7 +86,7 @@ export function getRouteMeta(pathname: string): RouteMeta {
       return {
         title: 'About RainSmiles Ink | Artist Story, Values & Partnerships',
         description:
-          'The story behind RainSmiles Ink (Pty) Ltd: Cape Town roots, honoring Mila Brown, Netha Ncumolethu Kema, studio certifications, and partnership opportunities.',
+          'Discover the story behind RainSmiles Ink (Pty) Ltd: Cape Town roots, honoring Mila Brown, celebrating Netha Ncumolethu Kema, hygiene certifications, and brand partnerships.',
         robots: 'index, follow',
         canonicalPath: '/about',
         heading: 'About RainSmiles Ink',
@@ -111,7 +111,7 @@ export function getRouteMeta(pathname: string): RouteMeta {
       return {
         title: 'Tattoo Aftercare Guide | RainSmiles Ink Midrand',
         description:
-          'Complete day-by-day aftercare instructions for fine-line, floral, mandala, and ornamental blackwork tattoos from RainSmiles Ink in Midrand.',
+          'Day-by-day tattoo aftercare instructions from RainSmiles Ink in Midrand, covering cleansing, breathable hydration, sun protection, and when to seek medical escalation.',
         robots: 'index, follow',
         canonicalPath: '/aftercare',
         heading: 'Tattoo Aftercare Guide',
@@ -133,7 +133,7 @@ export function getRouteMeta(pathname: string): RouteMeta {
       return {
         title: 'Tattoo Healing Timeline | Days 1 to 30+ Recovery',
         description:
-          'Understand every stage of tattoo recovery from initial wrap removal and light flaking to settled dermal ink at RainSmiles Ink.',
+          'Stage-by-stage tattoo healing timeline guide explaining initial closure, peeling and regeneration, itching relief, and settled ink clarity from day 1 through week 4+.',
         robots: 'index, follow',
         canonicalPath: '/healing-timeline',
         heading: 'Tattoo Healing Timeline',
@@ -154,7 +154,7 @@ export function getRouteMeta(pathname: string): RouteMeta {
       return {
         title: 'Frequently Asked Questions | RainSmiles Ink',
         description:
-          'Answers on manual EFT bookings, deposit rules, studio hygiene, healing timelines, rescheduling, and age policy at RainSmiles Ink (Pty) Ltd.',
+          'Get clear answers on manual EFT bookings, 50% quote-based deposit rules, studio hygiene, tattoo healing timelines, 72-hour rescheduling, and our 18+ age policy.',
         robots: 'index, follow',
         canonicalPath: '/faq',
         heading: 'Frequently Asked Questions',
@@ -175,7 +175,7 @@ export function getRouteMeta(pathname: string): RouteMeta {
       return {
         title: 'Privacy Policy & POPIA Notice | RainSmiles Ink (Pty) Ltd',
         description:
-          'How RainSmiles Ink (Pty) Ltd collects, protects, and retains personal data under POPIA, including Google AdSense cookie disclosures and opt-out links.',
+          'POPIA privacy disclosures for RainSmiles Ink (Pty) Ltd covering cookie categories, Google AdSense advertising policies, data retention periods, and Information Officer contact details.',
         robots: 'index, follow',
         canonicalPath: '/privacy-policy',
         heading: 'Privacy Policy & POPIA Notice',
@@ -195,7 +195,7 @@ export function getRouteMeta(pathname: string): RouteMeta {
       return {
         title: 'Terms & Conditions | RainSmiles Ink (Pty) Ltd',
         description:
-          'Booking terms, EFT deposit policy, 72-hour rescheduling rules, age verification, and studio expectations at RainSmiles Ink (Pty) Ltd.',
+          'RainSmiles Ink (Pty) Ltd Terms & Conditions covering custom tattoo booking terms, 50% EFT deposits, client health readiness, 18+ ID verification, and studio liability.',
         robots: 'index, follow',
         canonicalPath: '/terms',
         heading: 'Terms & Conditions',
@@ -213,8 +213,8 @@ export function getRouteMeta(pathname: string): RouteMeta {
       return {
         title: 'Track Your Booking & Quote | RainSmiles Ink',
         description:
-          'View your RainSmiles Ink tattoo quotation, accept or decline, and upload your 50% manual EFT proof of payment using your Tattoo-XXXXXX reference.',
-        robots: 'noindex, nofollow',
+          'Track your RainSmiles Ink tattoo quotation, accept or decline, upload your 50% manual EFT proof of payment, and view next steps using your Tattoo-XXXXXX reference.',
+        robots: 'index, follow',
         canonicalPath: '/track',
         heading: 'Track Your Booking & Quote',
         bodyHtml: `<main><h1>Track Your Booking &amp; Quote</h1><p>Enter your Tattoo-XXXXXX reference number to review your quotation, accept your quote, or upload proof of payment for your 50% manual EFT deposit.</p></main>`,
@@ -408,6 +408,7 @@ export function buildSitemapXml(baseUrl: string): string {
     { path: '/aftercare', priority: '0.8', changefreq: 'monthly' },
     { path: '/healing-timeline', priority: '0.8', changefreq: 'monthly' },
     { path: '/faq', priority: '0.7', changefreq: 'monthly' },
+    { path: '/track', priority: '0.6', changefreq: 'monthly' },
     { path: '/privacy-policy', priority: '0.3', changefreq: 'yearly' },
     { path: '/terms', priority: '0.3', changefreq: 'yearly' },
   ];

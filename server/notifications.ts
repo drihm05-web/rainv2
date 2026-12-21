@@ -12,6 +12,21 @@ export interface NotificationEnv {
   NOTIFICATION_WEBHOOK_SECRET?: string;
 }
 
+export interface NotificationReceipt {
+  receiptNumber: string;
+  clientName: string;
+  artistName: string;
+  sessionDateTime: string;
+  placement: string;
+  quotedTotalZar: number;
+  depositPercent: number;
+  depositPaidZar: number;
+  finalBalancePaidZar: number;
+  finalPaymentMethod: 'EFT' | 'CASH';
+  paidAt: string;
+  businessRegNumber?: string;
+}
+
 export interface StudioNotificationEvent {
   event:
     | 'booking_requested'
@@ -24,13 +39,19 @@ export interface StudioNotificationEvent {
     | 'final_pop_uploaded'
     | 'disclosure_sent'
     | 'disclosure_acknowledged'
-    | 'session_completed';
+    | 'session_completed'
+    | 'healed_photo_submitted';
   reference: string;
   toAdminEmail?: string;
   toClientEmail?: string;
   subject: string;
   summary: string;
   trackingUrl?: string;
+  ctaLabel?: string;
+  secondaryUrl?: string;
+  secondaryLabel?: string;
+  nextSteps?: string[];
+  receipt?: NotificationReceipt;
   signedFileUrl?: string | null;
   signedFileLabel?: string | null;
   payload?: Record<string, string | number | boolean | null>;
@@ -63,7 +84,8 @@ function buildEmailBodies(evt: StudioNotificationEvent): { text: string; html: s
 
   const textLines = [
     'RainSmiles Ink (Pty) Ltd',
-    '========================',
+    'SMILES FORGED IN PAIN · "Even after the storm, rain can still bring smiles"',
+    '=========================================================================',
     '',
     evt.summary,
     '',
@@ -75,16 +97,45 @@ function buildEmailBodies(evt: StudioNotificationEvent): { text: string; html: s
     textLines.push(`${label}: ${String(v)}`);
   }
 
+  if (evt.receipt) {
+    const r = evt.receipt;
+    textLines.push('');
+    textLines.push('OFFICIAL PAYMENT RECEIPT (PAID IN FULL)');
+    textLines.push('----------------------------------------');
+    textLines.push(`Receipt No: ${r.receiptNumber}`);
+    textLines.push(`Client: ${r.clientName}`);
+    textLines.push(`Artist: ${r.artistName}`);
+    textLines.push(`Session: ${r.sessionDateTime}`);
+    textLines.push(`Placement: ${r.placement}`);
+    textLines.push(`Total Quoted: R${r.quotedTotalZar.toLocaleString('en-ZA')}.00`);
+    textLines.push(`Deposit Paid (${r.depositPercent}%): R${r.depositPaidZar.toLocaleString('en-ZA')}.00`);
+    textLines.push(`Final Balance Paid (${r.finalPaymentMethod}): R${r.finalBalancePaidZar.toLocaleString('en-ZA')}.00`);
+    textLines.push(`Total Paid: R${r.quotedTotalZar.toLocaleString('en-ZA')}.00 (PAID IN FULL)`);
+    textLines.push(`Completed Date: ${r.paidAt}`);
+    if (r.businessRegNumber) textLines.push(`Company Reg No: ${r.businessRegNumber}`);
+  }
+
+  if (evt.nextSteps && evt.nextSteps.length > 0) {
+    textLines.push('');
+    textLines.push('WHAT TO DO NEXT:');
+    evt.nextSteps.forEach((step, idx) => {
+      textLines.push(`${idx + 1}. ${step}`);
+    });
+  }
+
   if (evt.signedFileUrl) {
     textLines.push('');
     textLines.push(`${evt.signedFileLabel || 'Secure Attachment (short-lived link)'}: ${evt.signedFileUrl}`);
   }
   if (evt.trackingUrl) {
     textLines.push('');
-    textLines.push(`Open Portal / Status: ${evt.trackingUrl}`);
+    textLines.push(`${evt.ctaLabel || 'Open Portal / Status'}: ${evt.trackingUrl}`);
+  }
+  if (evt.secondaryUrl) {
+    textLines.push(`${evt.secondaryLabel || 'More Info'}: ${evt.secondaryUrl}`);
   }
   textLines.push('');
-  textLines.push('— RainSmiles Ink Studio Notifications');
+  textLines.push('— RainSmiles Ink (Pty) Ltd · 22 Century Boulevard, Riversands, Midrand');
 
   const safeRef = escapeHtml(evt.reference);
   const safeSummary = escapeHtml(evt.summary).replace(/\n/g, '<br/>');
@@ -97,32 +148,74 @@ function buildEmailBodies(evt: StudioNotificationEvent): { text: string; html: s
     })
     .join('');
 
+  const receiptHtml = evt.receipt
+    ? `<div style="background:#071931;border:1px solid #10B98155;padding:16px;margin:16px 0;">
+        <p style="margin:0;color:#34D399;font-size:11px;letter-spacing:0.14em;text-transform:uppercase;font-weight:700;">Official Payment Receipt · Paid in Full</p>
+        <p style="margin:4px 0 12px;color:#C7B897;font-size:11px;font-family:monospace;">Receipt No: ${escapeHtml(evt.receipt.receiptNumber)}</p>
+        <table style="border-collapse:collapse;width:100%;font-size:12px;">
+          <tr><td style="padding:5px 0;color:#C7B897;">Client</td><td style="padding:5px 0;color:#F6EFE0;text-align:right;">${escapeHtml(evt.receipt.clientName)}</td></tr>
+          <tr><td style="padding:5px 0;color:#C7B897;">Artist</td><td style="padding:5px 0;color:#F6EFE0;text-align:right;">${escapeHtml(evt.receipt.artistName)}</td></tr>
+          <tr><td style="padding:5px 0;color:#C7B897;">Session</td><td style="padding:5px 0;color:#F6EFE0;text-align:right;">${escapeHtml(evt.receipt.sessionDateTime)}</td></tr>
+          <tr><td style="padding:5px 0;color:#C7B897;">Placement</td><td style="padding:5px 0;color:#F6EFE0;text-align:right;">${escapeHtml(evt.receipt.placement)}</td></tr>
+          <tr style="border-top:1px solid #D4A85733;"><td style="padding:8px 0 4px;color:#C7B897;">Total Quoted</td><td style="padding:8px 0 4px;color:#F6EFE0;text-align:right;font-family:monospace;">R${evt.receipt.quotedTotalZar.toLocaleString('en-ZA')}.00</td></tr>
+          <tr><td style="padding:4px 0;color:#C7B897;">Deposit Paid (${evt.receipt.depositPercent}%)</td><td style="padding:4px 0;color:#34D399;text-align:right;font-family:monospace;">R${evt.receipt.depositPaidZar.toLocaleString('en-ZA')}.00</td></tr>
+          <tr><td style="padding:4px 0;color:#C7B897;">Final Balance Paid (${escapeHtml(evt.receipt.finalPaymentMethod)})</td><td style="padding:4px 0;color:#34D399;text-align:right;font-family:monospace;">R${evt.receipt.finalBalancePaidZar.toLocaleString('en-ZA')}.00</td></tr>
+          <tr style="border-top:1px solid #10B98144;"><td style="padding:8px 0 2px;color:#F6EFE0;font-weight:700;">Total Paid</td><td style="padding:8px 0 2px;color:#34D399;text-align:right;font-family:monospace;font-weight:700;">R${evt.receipt.quotedTotalZar.toLocaleString('en-ZA')}.00</td></tr>
+          <tr><td style="padding:4px 0 0;color:#C7B897;font-size:11px;">Settled On</td><td style="padding:4px 0 0;color:#C7B897;text-align:right;font-size:11px;">${escapeHtml(evt.receipt.paidAt)}</td></tr>
+          ${evt.receipt.businessRegNumber ? `<tr><td style="padding:4px 0 0;color:#C7B897;font-size:11px;">Company Reg No</td><td style="padding:4px 0 0;color:#C7B897;text-align:right;font-size:11px;font-family:monospace;">${escapeHtml(evt.receipt.businessRegNumber)}</td></tr>` : ''}
+        </table>
+        <p style="margin:10px 0 0;color:#C7B897;font-size:11px;">Please keep this email as your official payment receipt.</p>
+      </div>`
+    : '';
+
+  const nextStepsHtml =
+    evt.nextSteps && evt.nextSteps.length > 0
+      ? `<div style="background:#0B1F3D;border-left:3px solid #D4A857;padding:12px 14px;margin:16px 0;">
+          <p style="margin:0 0 8px;color:#EED084;font-size:11px;letter-spacing:0.12em;text-transform:uppercase;font-weight:700;">What You Need To Do Next</p>
+          <ol style="margin:0;padding-left:18px;color:#F6EFE0;font-size:12px;line-height:1.7;">
+            ${evt.nextSteps.map((s) => `<li style="margin-bottom:4px;">${escapeHtml(s)}</li>`).join('')}
+          </ol>
+        </div>`
+      : '';
+
   const fileLinkHtml = isSafeHttpUrl(evt.signedFileUrl)
     ? `<p style="margin:14px 0 0;"><a href="${escapeHtml(evt.signedFileUrl)}" style="color:#EED084;text-decoration:underline;font-size:12px;">${escapeHtml(evt.signedFileLabel || 'Open Short-Lived Secure Attachment')}</a></p>`
     : evt.signedFileUrl
     ? `<p style="margin:14px 0 0;color:#C7B897;font-size:12px;">${escapeHtml(evt.signedFileLabel || 'Reference path')}: <code style="color:#EED084;">${escapeHtml(evt.signedFileUrl)}</code></p>`
     : '';
 
-  const ctaHtml = isSafeHttpUrl(evt.trackingUrl)
-    ? `<p style="margin:20px 0 0;"><a href="${escapeHtml(evt.trackingUrl)}" style="display:inline-block;background:#D4A857;color:#06142B;text-decoration:none;font-weight:600;font-size:12px;padding:10px 18px;border-radius:3px;">Open RainSmiles Ink Portal</a></p>`
-    : '';
+  const ctaButtons: string[] = [];
+  if (isSafeHttpUrl(evt.trackingUrl)) {
+    ctaButtons.push(
+      `<a href="${escapeHtml(evt.trackingUrl)}" style="display:inline-block;background:#D4A857;color:#06142B;text-decoration:none;font-weight:700;font-size:12px;padding:10px 18px;border-radius:3px;margin-right:10px;margin-bottom:8px;">${escapeHtml(evt.ctaLabel || 'Open RainSmiles Ink Portal')}</a>`
+    );
+  }
+  if (isSafeHttpUrl(evt.secondaryUrl)) {
+    ctaButtons.push(
+      `<a href="${escapeHtml(evt.secondaryUrl)}" style="display:inline-block;border:1px solid #D4A85788;color:#EED084;text-decoration:none;font-weight:600;font-size:12px;padding:9px 16px;border-radius:3px;margin-bottom:8px;">${escapeHtml(evt.secondaryLabel || 'Open Client Account')}</a>`
+    );
+  }
+  const ctaHtml = ctaButtons.length > 0 ? `<p style="margin:20px 0 0;">${ctaButtons.join('')}</p>` : '';
 
   const html = `<!doctype html>
 <html>
   <body style="margin:0;padding:24px;background:#051024;font-family:Arial,Helvetica,sans-serif;color:#F6EFE0;">
-    <div style="max-width:560px;margin:0 auto;background:#06142B;border:1px solid #D4A85744;padding:24px;">
+    <div style="max-width:580px;margin:0 auto;background:#06142B;border:1px solid #D4A85744;padding:26px;">
       <p style="margin:0;color:#D4A857;font-size:11px;letter-spacing:0.16em;text-transform:uppercase;">RainSmiles Ink (Pty) Ltd</p>
-      <h2 style="margin:8px 0 12px;color:#EED084;font-size:18px;">${escapeHtml(evt.subject)}</h2>
-      <p style="margin:0 0 14px;color:#F6EFE0;font-size:13px;line-height:1.6;">${safeSummary}</p>
+      <p style="margin:3px 0 0;color:#C7B897;font-size:10px;letter-spacing:0.12em;">SMILES FORGED IN PAIN · &ldquo;Even after the storm, rain can still bring smiles&rdquo;</p>
+      <h2 style="margin:14px 0 12px;color:#EED084;font-size:19px;line-height:1.3;">${escapeHtml(evt.subject)}</h2>
+      <p style="margin:0 0 14px;color:#F6EFE0;font-size:13px;line-height:1.65;">${safeSummary}</p>
       <div style="background:#0B1F3D;border:1px solid #D4A85733;padding:12px 14px;margin:14px 0;">
-        <p style="margin:0 0 6px;color:#D4A857;font-size:11px;letter-spacing:0.12em;text-transform:uppercase;">Reference</p>
-        <p style="margin:0;font-family:monospace;font-size:15px;color:#EED084;font-weight:700;">${safeRef}</p>
+        <p style="margin:0 0 4px;color:#D4A857;font-size:10px;letter-spacing:0.14em;text-transform:uppercase;">Booking Reference</p>
+        <p style="margin:0;font-family:monospace;font-size:16px;color:#EED084;font-weight:700;">${safeRef}</p>
         ${detailRowsHtml ? `<table style="margin-top:10px;border-collapse:collapse;width:100%;">${detailRowsHtml}</table>` : ''}
       </div>
+      ${receiptHtml}
+      ${nextStepsHtml}
       ${fileLinkHtml}
       ${ctaHtml}
-      <p style="margin:24px 0 0;padding-top:12px;border-top:1px solid #D4A85722;color:#C7B897;font-size:11px;">
-        22 Century Boulevard, Riversands, Midrand · Sent securely by RainSmiles Ink.
+      <p style="margin:24px 0 0;padding-top:12px;border-top:1px solid #D4A85722;color:#C7B897;font-size:11px;line-height:1.5;">
+        22 Century Boulevard, Riversands, Midrand, 2191 · Thank you for trusting RainSmiles Ink (Pty) Ltd.
       </p>
     </div>
   </body>

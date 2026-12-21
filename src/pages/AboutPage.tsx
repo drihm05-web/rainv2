@@ -22,36 +22,41 @@ export function AboutPreviewContent({
             about.heroMediaType === 'video' ? (
               <video
                 key={about.heroBackgroundUrl}
-                src={about.heroBackgroundUrl}
                 poster={about.heroPosterUrl || undefined}
                 autoPlay
                 loop
                 muted
                 playsInline
-                className="h-full w-full object-cover object-center opacity-45"
-              />
+                preload="metadata"
+                className="h-full w-full object-cover object-[50%_28%] opacity-55"
+              >
+                <source src={about.heroBackgroundUrl} />
+              </video>
             ) : (
-              <img
-                src={about.heroBackgroundUrl}
-                alt="RainSmiles Ink studio background"
-                referrerPolicy="no-referrer"
-                className="h-full w-full object-cover object-center opacity-45"
-              />
+              <picture className="block h-full w-full">
+                {about.heroBackgroundUrl.toLowerCase().endsWith('.webp') && (
+                  <source srcSet={about.heroBackgroundUrl} type="image/webp" />
+                )}
+                <img
+                  src={about.heroBackgroundUrl}
+                  alt="RainSmiles Ink studio background"
+                  loading="eager"
+                  decoding="async"
+                  referrerPolicy="no-referrer"
+                  className="h-full w-full object-cover object-[50%_28%] opacity-55"
+                />
+              </picture>
             )
           ) : null}
-          <div
-            aria-hidden="true"
-            className="absolute inset-0 bg-gradient-to-r from-[#06142B] via-[#06142B]/88 to-[#06142B]/55"
-          />
-          <div
-            aria-hidden="true"
-            className="absolute inset-0 bg-gradient-to-t from-[#06142B] via-transparent to-[#06142B]/40"
-          />
+          <div aria-hidden="true" className="hero-scrim-layered absolute inset-0" />
+          <div aria-hidden="true" className="hero-warm-rim absolute inset-0" />
         </div>
 
         <div
           className={`relative mx-auto grid max-w-6xl items-center gap-8 px-4 sm:px-6 lg:px-8 ${
-            previewMode ? 'py-8 md:grid-cols-12' : 'py-16 md:grid-cols-12 lg:py-20'
+            previewMode
+              ? 'py-8 md:grid-cols-12'
+              : 'min-h-[560px] pt-14 pb-28 md:grid-cols-12 md:py-16 lg:py-20'
           }`}
         >
           <div className="md:col-span-7">
@@ -59,7 +64,7 @@ export function AboutPreviewContent({
               ARTIST PROFILE &amp; BRAND STORY
             </p>
             <h1
-              className={`mt-2 font-display font-bold tracking-[0.04em] text-[#F6EFE0] ${
+              className={`mt-2 font-display font-bold tracking-[0.04em] text-[#F6EFE0] drop-shadow-[0_2px_14px_rgba(6,20,43,0.85)] ${
                 previewMode ? 'text-2xl' : 'text-3xl sm:text-4xl lg:text-5xl'
               }`}
             >
@@ -69,7 +74,7 @@ export function AboutPreviewContent({
               {BUSINESS_CONFIG.primaryTagline}
             </p>
             {about.introSubtitle && (
-              <p className="mt-4 max-w-xl text-sm leading-relaxed text-[#C7B897]">
+              <p className="mt-4 max-w-xl text-sm leading-relaxed text-[#F6EFE0]/85">
                 {about.introSubtitle}
               </p>
             )}
@@ -83,8 +88,9 @@ export function AboutPreviewContent({
                   <img
                     src={about.artistImageUrl}
                     alt={about.artistImageAlt}
+                    decoding="async"
                     referrerPolicy="no-referrer"
-                    className="h-full w-full object-cover"
+                    className="h-full w-full object-cover object-top"
                   />
                 ) : (
                   <div className="flex h-full w-full items-center justify-center font-editorial text-5xl italic text-[#EED084]/45">

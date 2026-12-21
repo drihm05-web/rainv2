@@ -18,7 +18,7 @@ export function getFallbackBusinessData(): GoogleBusinessProfileData {
     userRatingCount: null,
     openingHours: BUSINESS_CONFIG.hours.map((h) => `${h.day}: ${h.hours}`),
     reviews: [],
-    attribution: 'RainSmiles Ink Studio Profile (connect Google Places API for live ratings)',
+    attribution: 'RainSmiles Ink Studio Profile',
   };
 }
 

@@ -34,85 +34,94 @@ export function HomePage({ profile, profileLoading, onOpenBooking }: HomePagePro
 
   return (
     <div>
-      {/* FULL-BLEED STUDIO HERO (admin-editable background) */}
+      {/* FULL-BLEED STUDIO HERO (admin-editable background, responsive framing & layered scrim) */}
       <section className="relative overflow-hidden border-b border-[#D4A857]/20 bg-[#06142B]">
         <div className="absolute inset-0">
           {cms.home.heroBackgroundUrl ? (
             cms.home.heroMediaType === 'video' ? (
               <video
                 key={cms.home.heroBackgroundUrl}
-                src={cms.home.heroBackgroundUrl}
                 poster={cms.home.heroPosterUrl || undefined}
                 autoPlay
                 loop
                 muted
                 playsInline
-                className="h-full w-full object-cover object-right opacity-80"
-              />
+                preload="metadata"
+                className="h-full w-full object-cover object-[70%_25%] opacity-85 sm:object-[68%_28%] lg:object-[78%_30%]"
+              >
+                <source src={cms.home.heroBackgroundUrl} />
+              </video>
             ) : (
-              <img
-                src={cms.home.heroBackgroundUrl}
-                alt="RainSmiles tattooing a custom piece inside the private studio in Midrand"
-                width={1600}
-                height={900}
-                referrerPolicy="no-referrer"
-                className="h-full w-full object-cover object-right opacity-80"
-              />
+              <picture className="block h-full w-full">
+                {cms.home.heroBackgroundUrl.toLowerCase().endsWith('.webp') && (
+                  <source srcSet={cms.home.heroBackgroundUrl} type="image/webp" />
+                )}
+                <img
+                  src={cms.home.heroBackgroundUrl}
+                  alt="RainSmiles tattooing a custom piece inside the private studio in Midrand"
+                  width={1600}
+                  height={900}
+                  loading="eager"
+                  decoding="async"
+                  referrerPolicy="no-referrer"
+                  className="h-full w-full object-cover object-[70%_22%] opacity-85 sm:object-[68%_24%] lg:object-[78%_28%]"
+                />
+              </picture>
             )
           ) : null}
-          <div
-            aria-hidden="true"
-            className="absolute inset-0 bg-gradient-to-r from-[#06142B] via-[#06142B]/92 via-42% to-[#06142B]/25"
-          />
-          <div
-            aria-hidden="true"
-            className="absolute inset-0 bg-gradient-to-t from-[#06142B] via-transparent to-[#06142B]/40"
-          />
+          <div aria-hidden="true" className="hero-scrim-layered absolute inset-0" />
+          <div aria-hidden="true" className="hero-warm-rim absolute inset-0" />
         </div>
 
-        <div className="relative mx-auto flex min-h-[78vh] max-w-7xl flex-col justify-center px-4 py-16 sm:px-6 lg:px-8 lg:py-20">
+        <div className="relative mx-auto flex min-h-[clamp(560px,84dvh,780px)] max-w-7xl flex-col justify-center px-4 py-14 sm:min-h-[clamp(560px,82dvh,760px)] sm:px-6 sm:py-16 lg:min-h-[clamp(560px,80dvh,760px)] lg:px-8 lg:py-20">
           <div className="max-w-xl">
             <div className="animate-fade-up mb-6 flex justify-start">
-              <div className="relative h-36 w-52 sm:h-44 sm:w-64 lg:h-48 lg:w-68">
-                <img
-                  src="/assets/rainsmiles-flower-icon.png"
-                  alt={`${BUSINESS_CONFIG.brandName} emblem`}
-                  width={1029}
-                  height={744}
-                  className="h-full w-full object-contain object-left"
-                />
+              <div className="relative h-32 w-48 sm:h-44 sm:w-64 lg:h-48 lg:w-68">
+                <picture className="block h-full w-full">
+                  <source
+                    srcSet="/assets/rainsmiles-flower-icon-272.webp 1x, /assets/rainsmiles-flower-icon-544.webp 2x"
+                    type="image/webp"
+                  />
+                  <img
+                    src="/assets/rainsmiles-flower-icon.png"
+                    alt={`${BUSINESS_CONFIG.brandName} emblem`}
+                    width={544}
+                    height={393}
+                    className="h-full w-full object-contain object-left"
+                  />
+                </picture>
               </div>
             </div>
 
-            <h1 className="animate-brush-reveal font-display text-4xl font-bold tracking-[0.06em] text-[#EED084] sm:text-5xl lg:text-[3.5rem] lg:leading-[1.08]">
+            <h1 className="animate-brush-reveal font-display text-3xl font-bold tracking-[0.06em] text-[#EED084] drop-shadow-[0_2px_18px_rgba(6,20,43,0.85)] sm:text-5xl lg:text-[3.5rem] lg:leading-[1.08]">
               <span className="gold-text-gradient">{BUSINESS_CONFIG.brandName.toUpperCase()}</span>
             </h1>
 
             <div className="mt-3 flex items-center gap-3">
-              <span className="h-px w-10 bg-[#D4A857]/70" aria-hidden="true" />
-              <p className="font-display text-xs font-medium tracking-[0.26em] text-[#EED084] sm:text-sm">
+              <span className="h-px w-8 bg-[#D4A857]/70 sm:w-10" aria-hidden="true" />
+              <p className="font-display text-xs font-medium tracking-[0.22em] text-[#EED084] sm:text-sm sm:tracking-[0.26em]">
                 {BUSINESS_CONFIG.primaryTagline}
               </p>
-              <span className="h-px w-10 bg-[#D4A857]/70" aria-hidden="true" />
+              <span className="h-px w-8 bg-[#D4A857]/70 sm:w-10" aria-hidden="true" />
             </div>
 
             {cms.home.heroSubtitle && (
-              <p className="mt-5 max-w-lg text-sm leading-relaxed text-[#F6EFE0]/90 sm:text-base">
+              <p className="mt-5 max-w-lg text-sm leading-relaxed text-[#F6EFE0]/95 drop-shadow-[0_1px_10px_rgba(6,20,43,0.8)] sm:text-base">
                 {cms.home.heroSubtitle}
               </p>
             )}
 
-            <div className="mt-8 flex flex-wrap items-center gap-4">
+            <div className="mt-8 flex flex-wrap items-center gap-3 sm:gap-4">
               <button
                 type="button"
                 onClick={onOpenBooking}
-                className="rounded-sm bg-[#D4A857] px-6 py-3 text-xs font-semibold tracking-[0.1em] text-[#06142B] transition-colors hover:bg-[#EED084] whitespace-nowrap shrink-0"
+                className="inline-flex min-h-[44px] items-center justify-center rounded-sm bg-[#D4A857] px-6 py-3 text-xs font-semibold tracking-[0.1em] text-[#06142B] shadow-[0_8px_24px_rgba(0,0,0,0.4)] transition-colors hover:bg-[#EED084] whitespace-nowrap shrink-0"
               >
                 REQUEST A QUOTE &amp; BOOK
               </button>
               <Link
                 to="/track"
-                className="rounded-sm border border-[#D4A857]/55 bg-[#06142B]/55 px-6 py-3 text-xs font-semibold tracking-[0.08em] text-[#F6EFE0] backdrop-blur-sm transition-colors hover:border-[#EED084] hover:text-[#EED084] whitespace-nowrap shrink-0"
+                className="inline-flex min-h-[44px] items-center justify-center rounded-sm border border-[#D4A857]/60 bg-[#06142B]/70 px-6 py-3 text-xs font-semibold tracking-[0.08em] text-[#F6EFE0] backdrop-blur-sm transition-colors hover:border-[#EED084] hover:text-[#EED084] whitespace-nowrap shrink-0"
               >
                 TRACK QUOTE
               </Link>
@@ -120,7 +129,7 @@ export function HomePage({ profile, profileLoading, onOpenBooking }: HomePagePro
                 href={mapsUrl}
                 target="_blank"
                 rel="noopener noreferrer"
-                className="text-xs font-semibold tracking-[0.06em] text-[#EED084] underline-offset-4 hover:underline whitespace-nowrap shrink-0"
+                className="inline-flex min-h-[44px] items-center text-xs font-semibold tracking-[0.06em] text-[#EED084] underline-offset-4 hover:underline whitespace-nowrap shrink-0"
               >
                 View on Google
               </a>
@@ -165,7 +174,7 @@ export function HomePage({ profile, profileLoading, onOpenBooking }: HomePagePro
               <p className="text-[11px] font-medium tracking-[0.16em] text-[#D4A857]">
                 AFTERCARE GUIDE
               </p>
-              <h3 className="mt-2 font-display text-lg font-semibold text-[#F6EFE0]">
+              <h3 className="mt-2 min-h-[3.25rem] font-display text-lg font-semibold text-[#F6EFE0]">
                 Day 1–14 Healing Protocol
               </h3>
               <p className="mt-2 text-xs leading-relaxed text-[#C7B897]">
@@ -185,7 +194,7 @@ export function HomePage({ profile, profileLoading, onOpenBooking }: HomePagePro
               <p className="text-[11px] font-medium tracking-[0.16em] text-[#D4A857]">
                 HYGIENE &amp; TRAINING
               </p>
-              <h3 className="mt-2 font-display text-lg font-semibold text-[#F6EFE0]">
+              <h3 className="mt-2 min-h-[3.25rem] font-display text-lg font-semibold text-[#F6EFE0]">
                 Single-Use &amp; Certified Practice
               </h3>
               <p className="mt-2 text-xs leading-relaxed text-[#C7B897]">
@@ -205,7 +214,7 @@ export function HomePage({ profile, profileLoading, onOpenBooking }: HomePagePro
               <p className="text-[11px] font-medium tracking-[0.16em] text-[#D4A857]">
                 STUDIO PHILOSOPHY
               </p>
-              <h3 className="mt-2 font-display text-lg font-semibold text-[#F6EFE0]">
+              <h3 className="mt-2 min-h-[3.25rem] font-display text-lg font-semibold text-[#F6EFE0]">
                 Smiles Forged in Pain
               </h3>
               <p className="mt-2 text-xs leading-relaxed text-[#C7B897]">
@@ -225,7 +234,7 @@ export function HomePage({ profile, profileLoading, onOpenBooking }: HomePagePro
                   QUOTED DEPOSIT (EFT)
                 </p>
               </div>
-              <h3 className="mt-2 font-display text-lg font-semibold text-[#F6EFE0]">
+              <h3 className="mt-2 min-h-[3.25rem] font-display text-lg font-semibold text-[#F6EFE0]">
                 {cms.studioSettings.depositPercent}% of Quoted Amount
               </h3>
               <p className="mt-2 text-xs leading-relaxed text-[#C7B897]">

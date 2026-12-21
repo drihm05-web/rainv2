@@ -572,3 +572,49 @@ export async function downloadBrandedDisclosurePdf(
   anchor.remove();
   window.setTimeout(() => URL.revokeObjectURL(blobUrl), 4000);
 }
+
+export async function printBrandedDisclosurePdf(
+  input: BrandedDisclosurePdfInput = {}
+): Promise<void> {
+  const pdfBytes = await buildBrandedDisclosurePdfBytes(input);
+  const copy = new Uint8Array(pdfBytes.byteLength);
+  copy.set(pdfBytes);
+  const blob = new Blob([copy.buffer], { type: 'application/pdf' });
+  const blobUrl = URL.createObjectURL(blob);
+
+  const iframe = document.createElement('iframe');
+  iframe.setAttribute('aria-hidden', 'true');
+  iframe.className = 'fixed -left-[9999px] top-0 w-0 h-0 border-0 opacity-0 pointer-events-none';
+  iframe.src = blobUrl;
+
+  const cleanup = () => {
+    window.setTimeout(() => {
+      iframe.remove();
+      URL.revokeObjectURL(blobUrl);
+    }, 60_000);
+  };
+
+  let printed = false;
+  iframe.onload = () => {
+    if (printed) return;
+    printed = true;
+    try {
+      iframe.contentWindow?.focus();
+      iframe.contentWindow?.print();
+      cleanup();
+    } catch {
+      iframe.remove();
+      URL.revokeObjectURL(blobUrl);
+      void downloadBrandedDisclosurePdf(input);
+    }
+  };
+
+  iframe.onerror = () => {
+    iframe.remove();
+    URL.revokeObjectURL(blobUrl);
+    void downloadBrandedDisclosurePdf(input);
+  };
+
+  document.body.appendChild(iframe);
+}
+

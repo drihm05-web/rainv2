@@ -1,4 +1,4 @@
-import { useEffect, useState, type ChangeEvent } from 'react';
+import { Suspense, lazy, useEffect, useState, type ChangeEvent } from 'react';
 import {
   ArrowDown,
   ArrowUp,
@@ -22,11 +22,14 @@ import type {
   PortfolioEntry,
 } from '../types/cms.ts';
 import { AboutPreviewContent } from '../pages/AboutPage.tsx';
-import {
-  MediaMiniEditorModal,
-  type MediaEditorContextHint,
-  type MediaMiniEditorResult,
+import type {
+  MediaEditorContextHint,
+  MediaMiniEditorResult,
 } from './MediaMiniEditorModal.tsx';
+
+const MediaMiniEditorModal = lazy(() =>
+  import('./MediaMiniEditorModal.tsx').then((m) => ({ default: m.MediaMiniEditorModal }))
+);
 
 type CmsSubTab = 'site' | 'settings' | 'scheduling' | 'portfolio' | 'healed' | 'about' | 'faq';
 
@@ -2155,17 +2158,21 @@ export function AdminCmsPanel() {
         </div>
       )}
 
-      <MediaMiniEditorModal
-        file={pendingMediaEdit?.file ?? null}
-        title={
-          pendingMediaEdit?.contextHint === 'hero'
-            ? 'Edit Hero Background / Video Poster'
-            : 'Edit Studio Gallery Photo'
-        }
-        contextHint={pendingMediaEdit?.contextHint ?? 'gallery'}
-        onCancel={() => setPendingMediaEdit(null)}
-        onConfirm={handleConfirmMediaEdit}
-      />
+      {pendingMediaEdit?.file && (
+        <Suspense fallback={null}>
+          <MediaMiniEditorModal
+            file={pendingMediaEdit.file}
+            title={
+              pendingMediaEdit.contextHint === 'hero'
+                ? 'Edit Hero Background / Video Poster'
+                : 'Edit Studio Gallery Photo'
+            }
+            contextHint={pendingMediaEdit.contextHint}
+            onCancel={() => setPendingMediaEdit(null)}
+            onConfirm={handleConfirmMediaEdit}
+          />
+        </Suspense>
+      )}
     </div>
   );
 }

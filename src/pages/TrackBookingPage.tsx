@@ -1,5 +1,15 @@
 import { useEffect, useState, type ChangeEvent, type FormEvent } from 'react';
-import { Check, CheckCircle2, Copy, FileDown, MessageCircle, Search, Upload } from 'lucide-react';
+import {
+  ArrowRight,
+  Check,
+  CheckCircle2,
+  Copy,
+  FileDown,
+  FileSignature,
+  MessageCircle,
+  Search,
+  Upload,
+} from 'lucide-react';
 import { BUSINESS_CONFIG } from '../config/business.ts';
 import { useCms } from '../context/CmsContext.tsx';
 import { Link } from '../lib/router.tsx';
@@ -11,12 +21,8 @@ import {
 } from '../services/bookingApi.ts';
 import type { ClientBookingStatusView } from '../types/studio.ts';
 import { QuoteTemplate } from '../components/QuoteTemplate.tsx';
-import { buildClientWhatsAppHref } from '../components/WhatsAppButton.tsx';
-import {
-  MediaMiniEditorModal,
-  type MediaMiniEditorResult,
-} from '../components/MediaMiniEditorModal.tsx';
-import { downloadBrandedDisclosurePdf } from '../utils/disclosurePdf.ts';
+import { broadcastActiveReference, buildClientWhatsAppHref } from '../components/WhatsAppButton.tsx';
+import { useToast } from '../components/StatusToast.tsx';
 
 function fileToBase64(file: File): Promise<string> {
   return new Promise((resolve, reject) => {
@@ -50,11 +56,19 @@ export function TrackBookingPage() {
   const [message, setMessage] = useState<string | null>(null);
   const [declineNote, setDeclineNote] = useState('');
   const [popFile, setPopFile] = useState<File | null>(null);
-  const [pendingReceiptEdit, setPendingReceiptEdit] = useState<{
-    target: 'deposit' | 'final';
-    file: File;
-  } | null>(null);
   const [copied, setCopied] = useState(false);
+
+  const { showToast } = useToast();
+
+  useEffect(() => {
+    broadcastActiveReference(booking?.reference || null);
+  }, [booking?.reference]);
+
+  useEffect(() => {
+    return () => {
+      broadcastActiveReference(null);
+    };
+  }, []);
 
   const loadRef = async (rawRef: string) => {
     const clean = rawRef.trim();
@@ -67,7 +81,9 @@ export function TrackBookingPage() {
       setBooking(data);
     } catch (err) {
       setBooking(null);
-      setError(err instanceof Error ? err.message : 'Booking reference not found.');
+      const msg = err instanceof Error ? err.message : 'Booking reference not found.';
+      setError(msg);
+      showToast(msg, 'error');
     } finally {
       setLoading(false);
     }
@@ -95,13 +111,16 @@ export function TrackBookingPage() {
     try {
       const updated = await respondToQuote(booking.reference, action, declineNote);
       setBooking(updated);
-      setMessage(
+      const nextMsg =
         action === 'accept'
           ? 'Quote accepted! Studio banking details and the 50% deposit proof upload are now unlocked below.'
-          : 'You declined this quotation. Feel free to reach out on WhatsApp if you would like adjustments.'
-      );
+          : 'You declined this quotation. Feel free to reach out on WhatsApp if you would like adjustments.';
+      setMessage(nextMsg);
+      showToast(action === 'accept' ? 'Quote accepted — banking details unlocked.' : 'Quotation declined.', action === 'accept' ? 'success' : 'info');
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Unable to update response.');
+      const msg = err instanceof Error ? err.message : 'Unable to update response.';
+      setError(msg);
+      showToast(msg, 'error');
     } finally {
       setBusy(false);
     }
@@ -120,11 +139,7 @@ export function TrackBookingPage() {
       return;
     }
     setError(null);
-    if (file.type === 'application/pdf') {
-      setPopFile(file);
-      return;
-    }
-    setPendingReceiptEdit({ target: 'deposit', file });
+    setPopFile(file);
   };
 
   const handleUploadPop = async (e: FormEvent) => {
@@ -145,9 +160,14 @@ export function TrackBookingPage() {
       });
       setBooking(updated);
       setPopFile(null);
-      setMessage('Proof of payment uploaded! Your booking is now Deposit Pending Verification.');
+      const nextMsg =
+        'Proof of payment uploaded! Next step: open your Client Account Files Vault to sign your Disclosure & Consent Form before your appointment.';
+      setMessage(nextMsg);
+      showToast('Deposit POP uploaded. Next: sign your Disclosure Form.', 'success');
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to upload proof of payment.');
+      const msg = err instanceof Error ? err.message : 'Failed to upload proof of payment.';
+      setError(msg);
+      showToast(msg, 'error');
     } finally {
       setBusy(false);
     }
@@ -169,8 +189,11 @@ export function TrackBookingPage() {
       setMessage(
         `Final balance proof uploaded under ${booking.reference}. The studio will verify it and mark your session completed.`
       );
+      showToast(`Final balance proof uploaded for ${booking.reference}.`, 'success');
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to upload final balance proof.');
+      const msg = err instanceof Error ? err.message : 'Failed to upload final balance proof.';
+      setError(msg);
+      showToast(msg, 'error');
     } finally {
       setBusy(false);
     }
@@ -188,22 +211,7 @@ export function TrackBookingPage() {
       setError(`File must be ${BUSINESS_CONFIG.bookingPolicy.maxFileSizeLabel} or smaller.`);
       return;
     }
-    if (file.type === 'application/pdf') {
-      await uploadFinalProofFile(file);
-      return;
-    }
-    setPendingReceiptEdit({ target: 'final', file });
-  };
-
-  const handleReceiptEditorConfirm = async (result: MediaMiniEditorResult) => {
-    const current = pendingReceiptEdit;
-    setPendingReceiptEdit(null);
-    if (!current) return;
-    if (current.target === 'deposit') {
-      setPopFile(result.file);
-      return;
-    }
-    await uploadFinalProofFile(result.file);
+    await uploadFinalProofFile(file);
   };
 
   const copyText = async (val: string) => {
@@ -268,7 +276,11 @@ export function TrackBookingPage() {
       </form>
 
       {message && (
-        <div className="mt-6 flex items-center gap-2 border border-[#10B981]/40 bg-[#10B981]/10 px-4 py-3 text-xs text-[#F6EFE0]">
+        <div
+          role="status"
+          aria-live="polite"
+          className="mt-6 flex items-center gap-2 border border-[#10B981]/40 bg-[#10B981]/10 px-4 py-3 text-xs text-[#F6EFE0]"
+        >
           <CheckCircle2 className="h-4 w-4 shrink-0 text-[#10B981]" aria-hidden="true" />
           {message}
         </div>
@@ -446,6 +458,39 @@ export function TrackBookingPage() {
             </form>
           )}
 
+          {(booking.status === 'deposit_pending_verification' ||
+            booking.status === 'pending_verification' ||
+            booking.status === 'confirmed') && (
+            <div className="space-y-3 border border-[#D4A857]/45 bg-[#D4A857]/10 p-4 text-xs">
+              <div className="flex items-start gap-2.5">
+                <FileSignature className="mt-0.5 h-5 w-5 shrink-0 text-[#EED084]" aria-hidden="true" />
+                <div className="space-y-1">
+                  <p className="font-display text-sm font-semibold text-[#EED084]">
+                    Next Required Step: Complete Your Disclosure &amp; Consent Form
+                  </p>
+                  <p className="leading-relaxed text-[#F6EFE0]/90">
+                    Before your tattoo session on <strong>{booking.slotDate}</strong> at{' '}
+                    <strong>{booking.slotTime}</strong>, every client must sign the RainSmiles Ink
+                    Health &amp; Consent Disclosure Form. You can sign digitally online or download,
+                    print, sign, and upload a copy inside your Client Account Files Vault.
+                  </p>
+                </div>
+              </div>
+              <div className="flex flex-wrap items-center gap-3 pl-7">
+                <Link
+                  to="/account"
+                  className="inline-flex items-center gap-1.5 rounded-sm bg-[#D4A857] px-4 py-2 text-xs font-semibold tracking-[0.06em] text-[#06142B] hover:bg-[#EED084]"
+                >
+                  Open Files Vault &amp; Sign Form
+                  <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
+                </Link>
+                <span className="text-[11px] text-[#C7B897]">
+                  Bring valid government photo ID (18+) on session day.
+                </span>
+              </div>
+            </div>
+          )}
+
           {booking.status === 'confirmed' && (
             <div className="space-y-3 border-t border-[#10B981]/30 pt-5 text-xs">
               <h2 className="font-display text-base font-semibold text-[#10B981]">
@@ -497,17 +542,19 @@ export function TrackBookingPage() {
             <div className="flex flex-wrap items-center gap-4">
               <button
                 type="button"
-                onClick={() =>
-                  void downloadBrandedDisclosurePdf({
-                    reference: booking.reference,
-                    clientName: booking.clientName,
-                    artistName: booking.artistName,
-                    slotDate: booking.slotDate,
-                    slotTime: booking.slotTime,
-                    placement: booking.placement,
-                    businessRegNumber: cms.studioSettings.businessRegNumber,
-                  })
-                }
+                onClick={() => {
+                  void import('../utils/disclosurePdf.ts').then(({ downloadBrandedDisclosurePdf }) =>
+                    downloadBrandedDisclosurePdf({
+                      reference: booking.reference,
+                      clientName: booking.clientName,
+                      artistName: booking.artistName,
+                      slotDate: booking.slotDate,
+                      slotTime: booking.slotTime,
+                      placement: booking.placement,
+                      businessRegNumber: cms.studioSettings.businessRegNumber,
+                    })
+                  );
+                }}
                 className="inline-flex items-center gap-1.5 text-[#EED084] hover:underline"
               >
                 <FileDown className="h-3.5 w-3.5" aria-hidden="true" />
@@ -539,18 +586,6 @@ export function TrackBookingPage() {
           </div>
         </div>
       )}
-
-      <MediaMiniEditorModal
-        file={pendingReceiptEdit?.file ?? null}
-        title={
-          pendingReceiptEdit?.target === 'final'
-            ? 'Review / Crop Final Balance Receipt'
-            : 'Review / Crop Deposit Proof of Payment'
-        }
-        contextHint="receipt"
-        onCancel={() => setPendingReceiptEdit(null)}
-        onConfirm={handleReceiptEditorConfirm}
-      />
     </article>
   );
 }

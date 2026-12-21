@@ -440,9 +440,9 @@ export function AdminGoogleCalendarTab({
           role="dialog"
           aria-modal="true"
           aria-label="Confirm Google Calendar Event"
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 backdrop-blur-sm"
+          className="fixed inset-0 z-50 flex items-end justify-center bg-black/70 p-0 backdrop-blur-sm sm:items-center sm:p-4"
         >
-          <div className="w-full max-w-md border border-[#D4A857]/50 bg-[#0B1F3D] p-6 text-xs text-[#F6EFE0] shadow-2xl">
+          <div className="animate-sheet-up w-full max-w-md rounded-t-lg border border-[#D4A857]/50 bg-[#0B1F3D] p-6 pb-[calc(1.5rem+env(safe-area-inset-bottom,0px))] text-xs text-[#F6EFE0] shadow-2xl sm:rounded-none sm:pb-6">
             <h3 className="font-display text-lg font-semibold text-[#EED084]">
               Add Event to Google Calendar?
             </h3>

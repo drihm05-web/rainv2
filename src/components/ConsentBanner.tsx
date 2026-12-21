@@ -5,7 +5,7 @@ import { saveConsentPreference } from '../services/bookingApi.ts';
 
 const STORAGE_KEY = 'rsi_ui_consent_dismissed';
 
-export function ConsentBanner() {
+export function ConsentBanner({ footerVisible = false }: { footerVisible?: boolean }) {
   const [visible, setVisible] = useState(false);
 
   useEffect(() => {
@@ -35,10 +35,13 @@ export function ConsentBanner() {
     <div
       role="region"
       aria-label="Cookie and POPIA privacy preferences"
-      className="fixed bottom-20 left-4 right-4 z-40 mx-auto max-w-xl border border-[#D4A857]/30 bg-[#0B1F3D]/95 p-4 text-[#F6EFE0] shadow-2xl backdrop-blur-md sm:bottom-5 sm:left-5 sm:right-auto sm:p-5"
+      aria-hidden={footerVisible || undefined}
+      className={`animate-sheet-up fixed bottom-[calc(8.25rem+env(safe-area-inset-bottom,0px))] left-3 right-3 z-40 mx-auto max-w-md rounded-t-md border border-[#D4A857]/30 bg-[#0B1F3D]/95 p-3.5 text-[#F6EFE0] shadow-2xl backdrop-blur-md transition-opacity duration-200 sm:bottom-5 sm:left-5 sm:right-auto sm:rounded-sm sm:p-4 ${
+        footerVisible ? 'pointer-events-none opacity-0' : 'opacity-100'
+      }`}
       data-native-cursor="true"
     >
-      <div className="flex items-start justify-between gap-4">
+      <div className="flex items-start justify-between gap-3">
         <div className="space-y-1.5 text-xs leading-relaxed text-[#C7B897] sm:text-sm">
           <p className="font-medium text-[#F6EFE0]">Privacy &amp; Cookie Notice (POPIA)</p>
           <p>
@@ -53,23 +56,23 @@ export function ConsentBanner() {
           type="button"
           onClick={() => choose('essential')}
           aria-label="Dismiss cookie notice"
-          className="shrink-0 p-1 text-[#C7B897] transition-colors hover:text-[#F6EFE0]"
+          className="inline-flex h-11 w-11 min-h-[44px] min-w-[44px] shrink-0 items-center justify-center rounded-sm text-[#C7B897] transition-colors hover:text-[#F6EFE0]"
         >
           <X className="h-4 w-4" />
         </button>
       </div>
-      <div className="mt-3.5 flex flex-wrap items-center gap-3">
+      <div className="mt-3 flex flex-wrap items-center gap-2.5">
         <button
           type="button"
           onClick={() => choose('all')}
-          className="rounded-sm bg-[#D4A857] px-4 py-1.5 text-xs font-semibold text-[#06142B] transition-colors hover:bg-[#EED084] whitespace-nowrap shrink-0"
+          className="inline-flex min-h-[44px] items-center justify-center rounded-sm bg-[#D4A857] px-4 py-2 text-xs font-semibold text-[#06142B] transition-colors hover:bg-[#EED084] whitespace-nowrap shrink-0"
         >
           Accept All
         </button>
         <button
           type="button"
           onClick={() => choose('essential')}
-          className="rounded-sm border border-[#D4A857]/40 px-4 py-1.5 text-xs font-medium text-[#F6EFE0] transition-colors hover:border-[#EED084] whitespace-nowrap shrink-0"
+          className="inline-flex min-h-[44px] items-center justify-center rounded-sm border border-[#D4A857]/40 px-4 py-2 text-xs font-medium text-[#F6EFE0] transition-colors hover:border-[#EED084] whitespace-nowrap shrink-0"
         >
           Essential Only
         </button>

@@ -29,13 +29,19 @@ export function SiteHeader({ onOpenBooking }: SiteHeaderProps) {
           to="/"
           className="flex items-center gap-2.5 whitespace-nowrap shrink-0 focus-visible:outline-[#EED084]"
         >
-          <img
-            src="/assets/aistudio/rainsmiles-ink-transparent-logo_b5134694.png"
-            alt={`${BUSINESS_CONFIG.brandName} logo`}
-            width={1024}
-            height={1024}
-            className="h-11 w-11 shrink-0 object-contain"
-          />
+          <picture className="h-11 w-11 shrink-0">
+            <source
+              srcSet="/assets/rainsmiles-logo-44.webp 1x, /assets/rainsmiles-logo-88.webp 2x"
+              type="image/webp"
+            />
+            <img
+              src="/assets/rainsmiles-logo-88.png"
+              alt={`${BUSINESS_CONFIG.brandName} logo`}
+              width={44}
+              height={44}
+              className="h-11 w-11 object-contain"
+            />
+          </picture>
           <span className="font-display text-base font-semibold tracking-[0.14em] text-[#EED084] sm:text-lg">
             {BUSINESS_CONFIG.brandName.toUpperCase()}
           </span>
@@ -73,7 +79,7 @@ export function SiteHeader({ onOpenBooking }: SiteHeaderProps) {
             }`}
           >
             <User className="h-3.5 w-3.5" aria-hidden="true" />
-            {client ? client.firstName : 'Account'}
+            {client ? `Account (${client.firstName})` : 'Account'}
           </Link>
           <button
             type="button"
@@ -88,7 +94,7 @@ export function SiteHeader({ onOpenBooking }: SiteHeaderProps) {
             onClick={() => setMenuOpen((v) => !v)}
             aria-label={menuOpen ? 'Close navigation menu' : 'Open navigation menu'}
             aria-expanded={menuOpen}
-            className="inline-flex h-10 w-10 items-center justify-center border border-[#D4A857]/30 text-[#EED084] md:hidden"
+            className="inline-flex h-11 w-11 min-h-[44px] min-w-[44px] items-center justify-center border border-[#D4A857]/30 text-[#EED084] md:hidden"
           >
             {menuOpen ? <X className="h-5 w-5" /> : <Menu className="h-5 w-5" />}
           </button>
@@ -104,7 +110,7 @@ export function SiteHeader({ onOpenBooking }: SiteHeaderProps) {
                 key={link.to}
                 to={link.to}
                 onClick={() => setMenuOpen(false)}
-                className="block py-2.5 text-sm font-medium text-[#F6EFE0] hover:text-[#EED084]"
+                className="flex min-h-[44px] items-center py-2.5 text-sm font-medium text-[#F6EFE0] hover:text-[#EED084]"
               >
                 {link.label}
               </Link>
@@ -112,7 +118,7 @@ export function SiteHeader({ onOpenBooking }: SiteHeaderProps) {
             <Link
               to="/account"
               onClick={() => setMenuOpen(false)}
-              className="block py-2.5 text-sm font-medium text-[#EED084] hover:text-[#F6EFE0]"
+              className="flex min-h-[44px] items-center py-2.5 text-sm font-medium text-[#EED084] hover:text-[#F6EFE0]"
             >
               {client ? `My Account (${client.firstName})` : 'Client Account'}
             </Link>
@@ -122,7 +128,7 @@ export function SiteHeader({ onOpenBooking }: SiteHeaderProps) {
                 setMenuOpen(false);
                 onOpenBooking();
               }}
-              className="mt-3 w-full rounded-sm bg-[#D4A857] px-4 py-3 text-xs font-semibold tracking-[0.1em] text-[#06142B]"
+              className="mt-3 flex min-h-[44px] w-full items-center justify-center rounded-sm bg-[#D4A857] px-4 py-3 text-xs font-semibold tracking-[0.1em] text-[#06142B]"
             >
               BOOK SESSION
             </button>

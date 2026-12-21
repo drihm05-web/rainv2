@@ -1,6 +1,7 @@
-import { useCallback, useEffect, useState, type ChangeEvent, type FormEvent } from 'react';
+import { Suspense, lazy, useCallback, useEffect, useState, type ChangeEvent, type FormEvent } from 'react';
 import {
   Bell,
+  Camera,
   CheckCircle2,
   Download,
   ExternalLink,
@@ -10,6 +11,7 @@ import {
   MessageCircle,
   RefreshCw,
   Search,
+  Send,
   Trash2,
   Upload,
 } from 'lucide-react';
@@ -21,14 +23,19 @@ import {
   completeBookingSession,
   deleteAdminBooking,
   deleteAdminDisclosureForm,
+  deleteAdminHealedPhoto,
   fetchAdminBookingDetail,
   fetchAdminBookings,
+  fetchAdminHealedPhotos,
   fetchAdminNotificationSettings,
   fetchAuditLogs,
   fetchAuthStatus,
   fetchBlockedSlots,
   issueAdminQuote,
   logoutAdmin,
+  publishAdminHealedPhoto,
+  resendAdminDisclosure,
+  resendAdminQuote,
   saveAdminNotificationEmail,
   sendAdminDisclosureForm,
   sendAdminTestEmail,
@@ -46,20 +53,23 @@ import type {
   BookingStatus,
   DisclosureFormRecord,
   GoogleBusinessProfileData,
+  HealedPhotoSubmission,
 } from '../types/studio.ts';
 import { MonogramIcon } from '../components/MonogramIcon.tsx';
 import { AdminCmsPanel } from '../components/AdminCmsPanel.tsx';
 import { AdminGoogleCalendarTab } from '../components/AdminGoogleCalendarTab.tsx';
-import {
-  MediaMiniEditorModal,
-  type MediaEditorContextHint,
-  type MediaMiniEditorResult,
+import type {
+  MediaEditorContextHint,
+  MediaMiniEditorResult,
 } from '../components/MediaMiniEditorModal.tsx';
 import { QuoteTemplate } from '../components/QuoteTemplate.tsx';
 import { buildClientWhatsAppHref } from '../components/WhatsAppButton.tsx';
-import { downloadBrandedDisclosurePdf } from '../utils/disclosurePdf.ts';
 
-type AdminTab = 'queue' | 'cms' | 'schedules' | 'calendar' | 'clients' | 'audit' | 'google';
+const MediaMiniEditorModal = lazy(() =>
+  import('../components/MediaMiniEditorModal.tsx').then((m) => ({ default: m.MediaMiniEditorModal }))
+);
+
+type AdminTab = 'queue' | 'healed' | 'cms' | 'schedules' | 'calendar' | 'clients' | 'audit' | 'google';
 
 const QUICK_REASONS = [
   'Invalid or mismatched EFT reference',
@@ -175,8 +185,17 @@ export function AdminPortalPage() {
   const [sendDisclosureWithQuote, setSendDisclosureWithQuote] = useState(true);
   const [disclosureBusy, setDisclosureBusy] = useState(false);
   const [pdfBusyId, setPdfBusyId] = useState<string | null>(null);
+  const [resendBusyId, setResendBusyId] = useState<string | null>(null);
 
-  // Mini-editor pending upload state
+  // Client-submitted healed tattoo photos review state
+  const [healedItems, setHealedItems] = useState<HealedPhotoSubmission[]>([]);
+  const [healedLoading, setHealedLoading] = useState(false);
+  const [healedBusyId, setHealedBusyId] = useState<string | null>(null);
+  const [healedEdits, setHealedEdits] = useState<
+    Record<string, { title: string; timeframe: string; caption: string }>
+  >({});
+
+  // Mini-editor pending upload state (admin only)
   const [pendingAdminMedia, setPendingAdminMedia] = useState<{
     file: File;
     title: string;
@@ -321,6 +340,38 @@ export function AdminPortalPage() {
   useEffect(() => {
     loadAuxiliary();
   }, [loadAuxiliary]);
+
+  const loadHealedPhotos = useCallback(async () => {
+    if (!authReady) return;
+    setHealedLoading(true);
+    try {
+      const res = await fetchAdminHealedPhotos();
+      setHealedItems(res.items);
+      setHealedEdits((prev) => {
+        const next = { ...prev };
+        for (const item of res.items) {
+          if (!next[item.id]) {
+            next[item.id] = {
+              title: item.title,
+              timeframe: item.timeframe,
+              caption: item.caption,
+            };
+          }
+        }
+        return next;
+      });
+    } catch {
+      // ignore initial empty load errors
+    } finally {
+      setHealedLoading(false);
+    }
+  }, [authReady]);
+
+  useEffect(() => {
+    if (authReady) {
+      loadHealedPhotos();
+    }
+  }, [authReady, loadHealedPhotos]);
 
   const refreshSelected = async (id: string) => {
     await loadBookings();
@@ -628,6 +679,7 @@ export function AdminPortalPage() {
     const key = form?.id || 'admin-blank-preview';
     setPdfBusyId(key);
     try {
+      const { downloadBrandedDisclosurePdf } = await import('../utils/disclosurePdf.ts');
       await downloadBrandedDisclosurePdf({
         disclosure: form || undefined,
         reference: detail.reference,
@@ -646,6 +698,80 @@ export function AdminPortalPage() {
       setActionError('Could not generate branded disclosure PDF.');
     } finally {
       setPdfBusyId(null);
+    }
+  };
+
+  const handleResendQuote = async () => {
+    if (!detail) return;
+    setResendBusyId(`quote-${detail.id}`);
+    setActionError(null);
+    setFeedback(null);
+    try {
+      const res = await resendAdminQuote(detail.id);
+      if (res.ok) {
+        setFeedback(`Quote reminder email resent to ${detail.clientEmail} via ${res.channel}.`);
+      } else {
+        setActionError(res.error || `Quote reminder logged (${res.channel}), email relay not configured.`);
+      }
+      await refreshSelected(detail.id);
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : 'Could not resend quote email.');
+    } finally {
+      setResendBusyId(null);
+    }
+  };
+
+  const handleResendDisclosure = async (form: DisclosureFormRecord) => {
+    setResendBusyId(`disc-${form.id}`);
+    setActionError(null);
+    setFeedback(null);
+    try {
+      const res = await resendAdminDisclosure(form.id);
+      if (res.ok) {
+        setFeedback(`Disclosure reminder email resent to ${form.clientEmail} via ${res.channel}.`);
+      } else {
+        setActionError(res.error || `Reminder logged (${res.channel}), email relay not configured.`);
+      }
+      if (detail) await refreshSelected(detail.id);
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : 'Could not resend disclosure reminder.');
+    } finally {
+      setResendBusyId(null);
+    }
+  };
+
+  const handlePublishHealed = async (item: HealedPhotoSubmission) => {
+    const edits = healedEdits[item.id] || {
+      title: item.title,
+      timeframe: item.timeframe,
+      caption: item.caption,
+    };
+    setHealedBusyId(item.id);
+    setActionError(null);
+    setFeedback(null);
+    try {
+      const updated = await publishAdminHealedPhoto(item.id, edits);
+      setHealedItems((prev) => prev.map((x) => (x.id === item.id ? updated : x)));
+      await refreshCms();
+      setFeedback(`Published "${updated.title}" to the Aftercare & Healed Gallery!`);
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : 'Could not publish healed photo.');
+    } finally {
+      setHealedBusyId(null);
+    }
+  };
+
+  const handleDeleteHealed = async (id: string) => {
+    setHealedBusyId(id);
+    setActionError(null);
+    try {
+      await deleteAdminHealedPhoto(id);
+      setHealedItems((prev) => prev.filter((x) => x.id !== id));
+      setFeedback('Removed healed photo submission.');
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : 'Could not remove healed photo.');
+    } finally {
+      setHealedBusyId(null);
     }
   };
 
@@ -765,6 +891,10 @@ export function AdminPortalPage() {
           <nav aria-label="Admin Navigation" className="flex items-center gap-1 overflow-x-auto">
             {[
               { id: 'queue' as const, label: `Quotes & Deposits (${actionableCount})` },
+              {
+                id: 'healed' as const,
+                label: `Healed Photos (${healedItems.filter((h) => h.status === 'pending').length})`,
+              },
               { id: 'calendar' as const, label: 'Google Calendar' },
               { id: 'cms' as const, label: 'Site CMS & Settings' },
               { id: 'schedules' as const, label: 'Booking Schedules' },
@@ -1210,22 +1340,35 @@ export function AdminPortalPage() {
 
                   {/* Modular Quote Preview once quoted */}
                   {detail.quotedTotalZar !== null && (
-                    <QuoteTemplate
-                      compact
-                      reference={detail.reference}
-                      clientName={detail.clientName}
-                      artistName={detail.artistName}
-                      slotDate={detail.slotDate}
-                      slotTime={detail.slotTime}
-                      placement={detail.placement}
-                      quotedTotalZar={detail.quotedTotalZar}
-                      depositPercent={detail.depositPercent}
-                      depositZar={detail.depositZar}
-                      finalBalanceZar={detail.finalBalanceZar}
-                      quoteNotes={detail.quoteNotes}
-                      quotedAt={detail.quotedAt}
-                      businessRegNumber={cms.studioSettings.businessRegNumber}
-                    />
+                    <div className="space-y-2">
+                      <QuoteTemplate
+                        compact
+                        reference={detail.reference}
+                        clientName={detail.clientName}
+                        artistName={detail.artistName}
+                        slotDate={detail.slotDate}
+                        slotTime={detail.slotTime}
+                        placement={detail.placement}
+                        quotedTotalZar={detail.quotedTotalZar}
+                        depositPercent={detail.depositPercent}
+                        depositZar={detail.depositZar}
+                        finalBalanceZar={detail.finalBalanceZar}
+                        quoteNotes={detail.quoteNotes}
+                        quotedAt={detail.quotedAt}
+                        businessRegNumber={cms.studioSettings.businessRegNumber}
+                      />
+                      <button
+                        type="button"
+                        disabled={resendBusyId === `quote-${detail.id}`}
+                        onClick={handleResendQuote}
+                        className="inline-flex w-full items-center justify-center gap-1.5 rounded-sm border border-[#D4A857]/45 bg-[#06142B] px-3 py-2 text-[11px] font-semibold text-[#EED084] hover:border-[#EED084] disabled:opacity-50"
+                      >
+                        <Send className="h-3.5 w-3.5" aria-hidden="true" />
+                        {resendBusyId === `quote-${detail.id}`
+                          ? 'Resending Quote Email…'
+                          : 'Resend Quote & Next Steps Email'}
+                      </button>
+                    </div>
                   )}
 
                   {/* Signed Proof of Payment Preview */}
@@ -1554,6 +1697,19 @@ export function AdminPortalPage() {
                                       ? 'Download Signed Branded PDF'
                                       : 'Download Branded PDF'}
                                 </button>
+                                {!isAck && (
+                                  <button
+                                    type="button"
+                                    disabled={resendBusyId === `disc-${form.id}`}
+                                    onClick={() => handleResendDisclosure(form)}
+                                    className="inline-flex items-center gap-1 text-[10px] font-medium text-[#38BDF8] hover:underline disabled:opacity-50"
+                                  >
+                                    <Send className="h-3 w-3" aria-hidden="true" />
+                                    {resendBusyId === `disc-${form.id}`
+                                      ? 'Sending…'
+                                      : 'Resend Reminder'}
+                                  </button>
+                                )}
                                 {form.fileUrl && (
                                   form.fileUrl.startsWith('data:') ? (
                                     <a
@@ -1912,6 +2068,152 @@ export function AdminPortalPage() {
           />
         )}
 
+        {/* HEALED PHOTOS REVIEW & PUBLISH TAB */}
+        {tab === 'healed' && (
+          <section className="space-y-5">
+            <div className="flex flex-wrap items-center justify-between gap-3 border border-[#D4A857]/25 bg-[#0B1F3D]/80 p-5">
+              <div>
+                <h2 className="flex items-center gap-2 font-display text-lg font-semibold text-[#EED084]">
+                  <Camera className="h-5 w-5 text-[#D4A857]" aria-hidden="true" />
+                  Client Healed Tattoo Photo Submissions
+                </h2>
+                <p className="mt-1 text-xs text-[#C7B897]">
+                  Review healed tattoo photos sent from Client Accounts and publish directly to the public Aftercare &amp; Healed Gallery.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={loadHealedPhotos}
+                disabled={healedLoading}
+                className="inline-flex items-center gap-1.5 rounded-sm border border-[#D4A857]/40 px-3.5 py-2 text-xs text-[#EED084] hover:border-[#EED084] disabled:opacity-50"
+              >
+                <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
+                {healedLoading ? 'Refreshing…' : 'Refresh'}
+              </button>
+            </div>
+
+            {healedItems.length === 0 ? (
+              <div className="border border-[#D4A857]/20 bg-[#0B1F3D]/50 p-12 text-center text-sm text-[#C7B897]">
+                No client healed tattoo photos submitted yet. Clients are invited to upload healed photos automatically in their session completion receipt email.
+              </div>
+            ) : (
+              <div className="grid gap-5 md:grid-cols-2">
+                {healedItems.map((item) => {
+                  const edits = healedEdits[item.id] || {
+                    title: item.title,
+                    timeframe: item.timeframe,
+                    caption: item.caption,
+                  };
+                  const isBusy = healedBusyId === item.id;
+                  return (
+                    <div
+                      key={item.id}
+                      className="overflow-hidden border border-[#D4A857]/30 bg-[#0B1F3D]/85 text-xs"
+                    >
+                      {item.previewSignedUrl && (
+                        <img
+                          src={item.previewSignedUrl}
+                          alt={item.title}
+                          className="h-60 w-full bg-[#06142B] object-contain"
+                        />
+                      )}
+                      <div className="space-y-3 p-4">
+                        <div className="flex items-start justify-between gap-2">
+                          <div>
+                            <p className="font-semibold text-[#F6EFE0]">
+                              {item.clientName}{' '}
+                              <span className="font-mono text-[11px] font-normal text-[#C7B897]">
+                                ({item.clientEmail})
+                              </span>
+                            </p>
+                            <p className="font-mono text-[11px] text-[#D4A857]">
+                              Ref: {item.bookingReference} · Sent{' '}
+                              {new Date(item.submittedAt).toLocaleDateString()}
+                            </p>
+                          </div>
+                          <span
+                            className={`rounded-sm border px-2 py-0.5 font-mono text-[10px] uppercase ${
+                              item.status === 'published'
+                                ? 'border-[#10B981]/50 bg-[#10B981]/15 text-[#34D399]'
+                                : 'border-[#F59E0B]/50 bg-[#F59E0B]/15 text-[#EED084]'
+                            }`}
+                          >
+                            {item.status === 'published' ? 'Published' : 'Pending Review'}
+                          </span>
+                        </div>
+
+                        <div className="grid gap-2 sm:grid-cols-2">
+                          <input
+                            type="text"
+                            value={edits.title}
+                            onChange={(e) =>
+                              setHealedEdits((prev) => ({
+                                ...prev,
+                                [item.id]: { ...edits, title: e.target.value },
+                              }))
+                            }
+                            placeholder="Gallery Title"
+                            className="rounded-sm border border-[#D4A857]/25 bg-[#06142B] px-2.5 py-1.5 text-[#F6EFE0]"
+                          />
+                          <input
+                            type="text"
+                            value={edits.timeframe}
+                            onChange={(e) =>
+                              setHealedEdits((prev) => ({
+                                ...prev,
+                                [item.id]: { ...edits, timeframe: e.target.value },
+                              }))
+                            }
+                            placeholder="Healed Timeframe"
+                            className="rounded-sm border border-[#D4A857]/25 bg-[#06142B] px-2.5 py-1.5 text-[#F6EFE0]"
+                          />
+                          <textarea
+                            rows={2}
+                            value={edits.caption}
+                            onChange={(e) =>
+                              setHealedEdits((prev) => ({
+                                ...prev,
+                                [item.id]: { ...edits, caption: e.target.value },
+                              }))
+                            }
+                            placeholder="Caption for Aftercare Gallery…"
+                            className="rounded-sm border border-[#D4A857]/25 bg-[#06142B] px-2.5 py-1.5 text-[#F6EFE0] sm:col-span-2"
+                          />
+                        </div>
+
+                        <div className="flex flex-wrap items-center gap-2">
+                          <button
+                            type="button"
+                            disabled={isBusy}
+                            onClick={() => handlePublishHealed(item)}
+                            className="flex-1 rounded-sm bg-[#D4A857] px-3 py-2 text-xs font-semibold text-[#06142B] hover:bg-[#EED084] disabled:opacity-50"
+                          >
+                            {isBusy
+                              ? 'Working…'
+                              : item.status === 'published'
+                                ? 'Republish to Aftercare Gallery'
+                                : 'Publish to Aftercare Gallery'}
+                          </button>
+                          <button
+                            type="button"
+                            disabled={isBusy}
+                            onClick={() => handleDeleteHealed(item.id)}
+                            aria-label="Delete healed photo submission"
+                            className="inline-flex items-center gap-1 rounded-sm border border-[#F43F5E]/40 px-3 py-2 text-xs text-[#F43F5E] hover:bg-[#F43F5E]/10 disabled:opacity-50"
+                          >
+                            <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                            Delete
+                          </button>
+                        </div>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </section>
+        )}
+
         {/* SITE CMS & SETTINGS TAB */}
         {tab === 'cms' && <AdminCmsPanel />}
       </div>
@@ -1922,9 +2224,9 @@ export function AdminPortalPage() {
           role="dialog"
           aria-modal="true"
           aria-label="Confirm Booking Deletion"
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm"
+          className="fixed inset-0 z-50 flex items-end justify-center bg-black/75 p-0 backdrop-blur-sm sm:items-center sm:p-4"
         >
-          <div className="w-full max-w-md border border-[#F43F5E]/45 bg-[#0B1F3D] p-6 text-xs text-[#F6EFE0] shadow-2xl">
+          <div className="animate-sheet-up w-full max-w-md rounded-t-lg border border-[#F43F5E]/45 bg-[#0B1F3D] p-6 pb-[calc(1.5rem+env(safe-area-inset-bottom,0px))] text-xs text-[#F6EFE0] shadow-2xl sm:rounded-none sm:pb-6">
             <h3 className="font-display text-lg font-semibold text-[#F43F5E]">
               Delete Booking {confirmDeleteBooking.reference}?
             </h3>
@@ -1956,13 +2258,17 @@ export function AdminPortalPage() {
           </div>
         </div>
       )}
-      <MediaMiniEditorModal
-        file={pendingAdminMedia?.file || null}
-        title={pendingAdminMedia?.title}
-        contextHint={pendingAdminMedia?.contextHint}
-        onCancel={() => setPendingAdminMedia(null)}
-        onConfirm={handleAdminMiniEditorConfirm}
-      />
+      {pendingAdminMedia?.file && (
+        <Suspense fallback={null}>
+          <MediaMiniEditorModal
+            file={pendingAdminMedia.file}
+            title={pendingAdminMedia.title}
+            contextHint={pendingAdminMedia.contextHint}
+            onCancel={() => setPendingAdminMedia(null)}
+            onConfirm={handleAdminMiniEditorConfirm}
+          />
+        </Suspense>
+      )}
     </div>
   );
 }

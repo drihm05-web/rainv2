@@ -8,6 +8,7 @@ import type {
   DisclosureFormRecord,
   GoogleBusinessProfileData,
   GoogleReview,
+  HealedPhotoSubmission,
 } from '../src/types/studio.ts';
 import { DEFAULT_CMS_CONTENT } from '../src/config/defaultCms.ts';
 import type { CmsContent } from '../src/types/cms.ts';
@@ -19,6 +20,7 @@ import type { CfExecutionContext, CloudflareEnv } from './types.ts';
 const CMS_CACHE_KEY = 'cms_content_v1';
 const CLIENT_ACCOUNTS_KV_KEY = '__client_accounts_v1';
 const DISCLOSURES_KV_KEY = '__disclosures_v1';
+const HEALED_KV_KEY = '__healed_submissions_v1';
 
 const SESSION_COOKIE_NAME = 'rsi_admin_session';
 const CLIENT_SESSION_COOKIE_NAME = 'rsi_client_session';
@@ -677,6 +679,87 @@ async function persistEdgeDisclosures(
   }
 }
 
+async function readEdgeHealedRaw(env: CloudflareEnv): Promise<HealedPhotoSubmission[]> {
+  if (env.PROFILE_CACHE) {
+    const raw = await env.PROFILE_CACHE.get(HEALED_KV_KEY);
+    if (raw) {
+      try {
+        const parsed = JSON.parse(raw);
+        if (Array.isArray(parsed)) return parsed as HealedPhotoSubmission[];
+      } catch {
+        // ignore bad KV entry
+      }
+    }
+  }
+  if (hasSupabaseService(env)) {
+    try {
+      const res = await fetch(
+        sbUrl(
+          env,
+          '/rest/v1/audit_logs?select=details&actor=eq.__sys_healed__&action=eq.sys_healed_v1&order=created_at.desc&limit=1'
+        ),
+        { headers: supabaseHeaders(env) }
+      );
+      if (res.ok) {
+        const rows = (await res.json()) as Array<{ details?: string }>;
+        if (rows[0]?.details) {
+          const parsed = JSON.parse(rows[0].details);
+          if (Array.isArray(parsed)) return parsed as HealedPhotoSubmission[];
+        }
+      }
+    } catch {
+      // ignore fallback read failure
+    }
+  }
+  return [];
+}
+
+async function persistEdgeHealed(
+  env: CloudflareEnv,
+  list: HealedPhotoSubmission[]
+): Promise<void> {
+  if (env.PROFILE_CACHE) {
+    await env.PROFILE_CACHE.put(HEALED_KV_KEY, JSON.stringify(list));
+  }
+  if (hasSupabaseService(env)) {
+    await fetch(sbUrl(env, '/rest/v1/audit_logs'), {
+      method: 'POST',
+      headers: supabaseHeaders(env, { Prefer: 'return=minimal' }),
+      body: JSON.stringify({
+        booking_id: null,
+        booking_reference: null,
+        actor: '__sys_healed__',
+        action: 'sys_healed_v1',
+        details: JSON.stringify(list.slice(0, 120)),
+      }),
+    }).catch(() => {});
+  }
+}
+
+async function resolveHealedSignedUrls(
+  env: CloudflareEnv,
+  items: HealedPhotoSubmission[]
+): Promise<HealedPhotoSubmission[]> {
+  return Promise.all(
+    items.map(async (item) => {
+      const ref = item.previewSignedUrl || '';
+      if (ref.startsWith('sb://')) {
+        const rest = ref.slice('sb://'.length);
+        const slashIdx = rest.indexOf('/');
+        if (slashIdx > 0) {
+          const bucket = rest.slice(0, slashIdx);
+          const objPath = rest.slice(slashIdx + 1);
+          if (bucket === 'proofs-of-payment' || bucket === 'booking-references') {
+            const signed = await createSupabaseSignedUrl(env, bucket, objPath);
+            if (signed) return { ...item, previewSignedUrl: signed };
+          }
+        }
+      }
+      return item;
+    })
+  );
+}
+
 type BookingMetaOverlay = Partial<
   Pick<
     AdminBookingView,
@@ -961,8 +1044,7 @@ function buildStaticProfile(): GoogleBusinessProfileData {
     userRatingCount: null,
     openingHours: BUSINESS_CONFIG.hours.map((h) => `${h.day}: ${h.hours}`),
     reviews: [],
-    attribution:
-      'RainSmiles Ink Studio Profile (connect GOOGLE_PLACES_API_KEY and GOOGLE_PLACE_ID for live ratings)',
+    attribution: 'RainSmiles Ink Studio Profile',
   };
 }
 
@@ -1923,17 +2005,44 @@ async function handleApiInner(
       event: 'deposit_pop_uploaded',
       reference: mapped.reference,
       toAdminEmail: edgeCms.studioSettings.adminNotificationEmail || BUSINESS_CONFIG.contact.email,
-      subject: `Deposit POP Uploaded: ${mapped.reference}`,
-      summary: `${mapped.clientName} uploaded deposit proof of payment for ${mapped.reference}.`,
+      subject: `Deposit POP Uploaded: ${mapped.reference} (R${mapped.depositZar})`,
+      summary: `${mapped.clientName} uploaded EFT proof of payment for the ${mapped.depositPercent}% deposit (R${mapped.depositZar}.00) under ${mapped.reference}. Review in /admin to confirm the slot.`,
       trackingUrl: `${url.origin}/admin`,
+      ctaLabel: 'Review POP in Admin',
       signedFileUrl: popSignedUrl || `proofs-of-payment/${stored.path}`,
       signedFileLabel: `Proof of Payment: ${stored.originalName}${popSignedUrl ? ' (5-min link)' : ' (private path)'}`,
       payload: {
         clientName: mapped.clientName,
         clientEmail: mapped.clientEmail,
         clientPhone: mapped.clientPhone,
+        depositDue: `R${mapped.depositZar}.00`,
         slotDate: mapped.slotDate,
         slotTime: mapped.slotTime,
+      },
+    });
+    // Notify client that deposit POP was received & direct them to complete the Disclosure & Consent Form
+    await dispatchStudioNotification(env, {
+      event: 'deposit_pop_uploaded',
+      reference: mapped.reference,
+      toClientEmail: mapped.clientEmail,
+      subject: `Deposit Proof Received — Next Step: Disclosure Form (${mapped.reference})`,
+      summary: `Hi ${mapped.clientName}, thank you! We received your ${mapped.depositPercent}% deposit proof of payment (R${mapped.depositZar}.00) for your session on ${mapped.slotDate} at ${mapped.slotTime}. Our team is verifying your EFT manually.`,
+      nextSteps: [
+        'Sign your Disclosure & Consent Form BEFORE your tattoo session: open your Client Account Files Vault (/account) to sign digitally or print, sign, and upload a scan/photo.',
+        'Wait for our confirmation email once your EFT clears (typically within 1 business day).',
+        `Bring valid government photo ID (18+ required) and eat well before arriving at ${BUSINESS_CONFIG.address.full}.`,
+      ],
+      trackingUrl: `${url.origin}/account`,
+      ctaLabel: 'Open Disclosure & Consent Form',
+      secondaryUrl: `${url.origin}/track?ref=${encodeURIComponent(mapped.reference)}`,
+      secondaryLabel: 'Track Booking Status',
+      payload: {
+        clientName: mapped.clientName,
+        artist: mapped.artistName,
+        slotDate: mapped.slotDate,
+        slotTime: mapped.slotTime,
+        depositDue: `R${mapped.depositZar}.00`,
+        finalBalance: `R${mapped.finalBalanceZar}.00 (due on completion via Cash or EFT)`,
       },
     });
     return jsonResponse(toEdgeClientStatus(mapped));
@@ -2312,6 +2421,103 @@ async function handleApiInner(
     });
     const [resolved] = await resolveDisclosureSignedUrls(env, [updated]);
     return jsonResponse(resolved || updated);
+  }
+
+  // --- Client Healed Tattoo Photo Submissions ---
+  if (pathname === '/api/client/healed-photos' && request.method === 'GET') {
+    const cookies = parseCookies(request.headers.get('cookie'));
+    const session = await verifyClientSessionToken(env, cookies[CLIENT_SESSION_COOKIE_NAME]);
+    if (!session) return jsonResponse({ error: 'Please sign in to your client account.' }, 401);
+    const all = await readEdgeHealedRaw(env);
+    const mine = all.filter(
+      (h) =>
+        h.clientId === session.clientId ||
+        h.clientEmail.toLowerCase() === session.email.toLowerCase()
+    );
+    const resolved = await resolveHealedSignedUrls(env, mine);
+    return jsonResponse({ items: resolved });
+  }
+
+  if (pathname === '/api/client/healed-photos' && request.method === 'POST') {
+    const cookies = parseCookies(request.headers.get('cookie'));
+    const session = await verifyClientSessionToken(env, cookies[CLIENT_SESSION_COOKIE_NAME]);
+    if (!session) return jsonResponse({ error: 'Please sign in to your client account.' }, 401);
+    const body = (await request.json().catch(() => ({}))) as {
+      photo?: { name?: string; mimeType?: string; base64Data?: string };
+      title?: string;
+      timeframe?: string;
+      caption?: string;
+      bookingReference?: string;
+    };
+    if (!body.photo?.base64Data) {
+      return jsonResponse({ error: 'Please select a JPG or PNG photo of your healed tattoo.' }, 400);
+    }
+    const mime = String(body.photo.mimeType || '').toLowerCase();
+    if (!mime.startsWith('image/')) {
+      return jsonResponse({ error: 'Healed tattoo photos must be JPG, PNG, or WebP images.' }, 400);
+    }
+    let storedRef = String(body.photo.base64Data);
+    let storedName = String(body.photo.name || 'healed-tattoo.jpg').slice(0, 80);
+    if (hasSupabaseService(env)) {
+      try {
+        const uploaded = await uploadToSupabaseBucket(env, 'booking-references', body.photo);
+        storedRef = `sb://booking-references/${uploaded.path}`;
+        storedName = uploaded.originalName;
+      } catch (err) {
+        return jsonResponse(
+          { error: err instanceof Error ? err.message : 'Unable to upload healed photo.' },
+          400
+        );
+      }
+    }
+    const clients = await readEdgeClients(env);
+    const acct = clients.find((c) => c.id === session.clientId);
+    const clientName = acct ? `${acct.firstName} ${acct.lastName}`.trim() : session.email;
+    const now = new Date().toISOString();
+    const submission: HealedPhotoSubmission = {
+      id: crypto.randomUUID(),
+      clientId: session.clientId,
+      clientEmail: session.email.toLowerCase(),
+      clientName,
+      bookingReference: String(body.bookingReference || '').trim().slice(0, 40) || 'Portfolio',
+      title: String(body.title || '').trim().slice(0, 100) || 'Healed Custom Piece',
+      timeframe: String(body.timeframe || '').trim().slice(0, 60) || 'Healed 4–6 weeks',
+      caption: String(body.caption || '').trim().slice(0, 300),
+      photoMeta: {
+        storedName,
+        originalName: storedName,
+        mimeType: mime,
+        sizeBytes: 0,
+        uploadedAt: now,
+      },
+      previewSignedUrl: storedRef,
+      status: 'pending',
+      publicImageUrl: null,
+      submittedAt: now,
+      reviewedAt: null,
+    };
+    const all = await readEdgeHealedRaw(env);
+    all.unshift(submission);
+    await persistEdgeHealed(env, all);
+    const edgeCms = await fetchEdgeCms(env);
+    await dispatchStudioNotification(env, {
+      event: 'healed_photo_submitted',
+      reference: submission.bookingReference,
+      toAdminEmail: edgeCms.studioSettings.adminNotificationEmail || BUSINESS_CONFIG.contact.email,
+      subject: `New Healed Tattoo Photo Submitted by ${clientName}`,
+      summary: `${clientName} submitted a healed tattoo photo ("${submission.title}" · ${submission.timeframe}) for your review. Open /admin → Healed Photos to preview and publish directly to the Aftercare Gallery.`,
+      trackingUrl: `${url.origin}/admin`,
+      ctaLabel: 'Review Healed Photo',
+      payload: {
+        clientName,
+        clientEmail: session.email,
+        bookingReference: submission.bookingReference,
+        timeframe: submission.timeframe,
+        caption: submission.caption || 'None',
+      },
+    });
+    const [resolved] = await resolveHealedSignedUrls(env, [submission]);
+    return jsonResponse(resolved || submission, 201);
   }
 
   // --- Auth Status ---
@@ -2712,13 +2918,34 @@ async function handleApiInner(
           details: `Issued quotation of R${total} (${pct}% deposit: R${depositZar}).`,
         }),
       }).catch(() => {});
+      const bank = edgeCms.studioSettings;
       await dispatchStudioNotification(env, {
         event: 'quote_issued',
         reference: mapped.reference,
         toClientEmail: mapped.clientEmail,
-        subject: `Your RainSmiles Ink Quote: ${mapped.reference}`,
-        summary: `Your custom tattoo quote is R${total} (${pct}% deposit: R${depositZar}). Review and accept at ${url.origin}/track?ref=${encodeURIComponent(mapped.reference)}.`,
+        subject: `Your RainSmiles Ink Quote & Next Steps — ${mapped.reference}`,
+        summary: `Hi ${mapped.clientName}, thank you for choosing RainSmiles Ink! Your custom tattoo quotation is R${total}.00 (${pct}% manual EFT deposit required: R${depositZar}.00; remaining balance R${balanceZar}.00 due on completion).${mapped.quoteNotes ? ` Artist notes: ${mapped.quoteNotes}` : ''}`,
+        nextSteps: [
+          'Step 1: Open your booking tracker link below to review and Accept or Decline your quotation.',
+          `Step 2: After accepting, pay the ${pct}% deposit (R${depositZar}.00) via manual EFT using mandatory reference ${mapped.reference}. Bank: ${bank.bankName} | Account: ${bank.accountNumber} | Branch: ${bank.branchCode} | Name: ${bank.accountHolder}.`,
+          'Step 3: Upload your EFT Proof of Payment (PDF, JPG, or PNG) on the tracking page.',
+          'Step 4: Sign your Disclosure & Consent Form in your Client Account Files Vault (/account) before your tattoo appointment.',
+        ],
         trackingUrl: `${url.origin}/track?ref=${encodeURIComponent(mapped.reference)}`,
+        ctaLabel: 'Review & Accept Quote',
+        secondaryUrl: `${url.origin}/account`,
+        secondaryLabel: 'Open Client Account & Disclosure Form',
+        payload: {
+          clientName: mapped.clientName,
+          artist: mapped.artistName,
+          slotDate: mapped.slotDate,
+          slotTime: mapped.slotTime,
+          placement: mapped.placement,
+          quotedTotal: `R${total}.00`,
+          depositDue: `R${depositZar}.00 (${pct}%)`,
+          finalBalance: `R${balanceZar}.00`,
+          eftReference: mapped.reference,
+        },
       });
       return jsonResponse(mapped);
     }
@@ -2778,6 +3005,39 @@ async function handleApiInner(
           details: `Marked session completed. Final balance settled via ${method.toUpperCase()}.`,
         }),
       }).catch(() => {});
+
+      const edgeCms = await fetchEdgeCms(env);
+      const totalQuoted = mapped.quotedTotalZar ?? mapped.depositZar + mapped.finalBalanceZar;
+      await dispatchStudioNotification(env, {
+        event: 'session_completed',
+        reference: mapped.reference,
+        toClientEmail: mapped.clientEmail,
+        subject: `Thank you for choosing RainSmiles Ink — Official Receipt (${mapped.reference})`,
+        summary: `Hi ${mapped.clientName}, thank you so much for trusting RainSmiles Ink with your story and skin! Your tattoo session is complete and your final balance of R${mapped.finalBalanceZar}.00 has been paid in full via ${method.toUpperCase()}. Please keep the official receipt below for your records.`,
+        receipt: {
+          receiptNumber: `RCP-${mapped.reference.replace(/[^a-zA-Z0-9]/g, '').toUpperCase()}-${new Date(now).getFullYear()}`,
+          clientName: mapped.clientName,
+          artistName: mapped.artistName,
+          sessionDateTime: `${mapped.slotDate} at ${mapped.slotTime}`,
+          placement: mapped.placement,
+          quotedTotalZar: totalQuoted,
+          depositPercent: mapped.depositPercent,
+          depositPaidZar: mapped.depositZar,
+          finalBalancePaidZar: mapped.finalBalanceZar,
+          finalPaymentMethod: method.toUpperCase() as 'CASH' | 'EFT',
+          paidAt: now,
+          businessRegNumber: edgeCms.studioSettings.businessRegNumber || undefined,
+        },
+        nextSteps: [
+          'Follow our day-by-day Aftercare Guide closely for the next 14 days (gentle wash, thin breathable balm, no soaking, sunburn, or picking).',
+          'Once your tattoo is fully healed (around 4–6 weeks), please share healed photos in your Client Account ("Healed Photos" tab) so we can celebrate your artwork in our gallery!',
+          'Reach out anytime if you have healing questions or want to plan your next piece.',
+        ],
+        trackingUrl: `${url.origin}/aftercare`,
+        ctaLabel: 'Read Aftercare Guide',
+        secondaryUrl: `${url.origin}/account`,
+        secondaryLabel: 'Share Healed Photos in Account',
+      });
       return jsonResponse(mapped);
     }
 
@@ -2968,13 +3228,43 @@ async function handleApiInner(
         toClientEmail: updated.clientEmail,
         subject:
           decision === 'confirmed'
-            ? `Deposit Confirmed — ${updated.reference}`
+            ? `Appointment Confirmed — ${updated.reference} (${updated.slotDate})`
             : `Deposit Update Required — ${updated.reference}`,
         summary:
           decision === 'confirmed'
-            ? `Your ${updated.depositPercent}% deposit (R${updated.depositZar}) is verified. Your session on ${updated.slotDate} at ${updated.slotTime} is confirmed!`
-            : `Your deposit verification needs attention. Reason: ${reason}`,
-        trackingUrl: `${url.origin}/track?ref=${encodeURIComponent(updated.reference)}`,
+            ? `Great news ${updated.clientName}! Your ${updated.depositPercent}% manual EFT deposit (R${updated.depositZar}.00) has been verified. Your tattoo session with ${updated.artistName} is officially confirmed for ${updated.slotDate} at ${updated.slotTime}.`
+            : `Hi ${updated.clientName}, your deposit verification needs attention before we can confirm your slot. Reason: ${reason}`,
+        nextSteps:
+          decision === 'confirmed'
+            ? [
+                'Ensure your Disclosure & Consent Form is signed in your Client Account Files Vault (/account) BEFORE arriving.',
+                `Arrive 10 minutes early at ${BUSINESS_CONFIG.address.full} with valid government photo ID (18+ required).`,
+                'Eat a solid meal, hydrate well, avoid alcohol for 24 hours prior, and wear comfortable clothing for easy placement access.',
+                `Remaining balance of R${updated.finalBalanceZar}.00 is payable on completion via EFT or Cash.`,
+              ]
+            : [
+                'Open your booking tracking page below to review the note and upload a corrected Proof of Payment.',
+                `Contact ${BUSINESS_CONFIG.contact.email} if you need assistance.`,
+              ],
+        trackingUrl:
+          decision === 'confirmed'
+            ? `${url.origin}/account`
+            : `${url.origin}/track?ref=${encodeURIComponent(updated.reference)}`,
+        ctaLabel: decision === 'confirmed' ? 'Complete Disclosure Form (/account)' : 'Update Proof of Payment',
+        secondaryUrl:
+          decision === 'confirmed'
+            ? `${url.origin}/track?ref=${encodeURIComponent(updated.reference)}`
+            : undefined,
+        secondaryLabel: decision === 'confirmed' ? 'View Booking Tracker' : undefined,
+        payload: {
+          clientName: updated.clientName,
+          artist: updated.artistName,
+          slotDate: updated.slotDate,
+          slotTime: updated.slotTime,
+          placement: updated.placement,
+          depositPaid: decision === 'confirmed' ? `R${updated.depositZar}.00 (Verified)` : `R${updated.depositZar}.00 (Pending)`,
+          remainingBalance: `R${updated.finalBalanceZar}.00`,
+        },
       });
       return jsonResponse(updated);
     }
@@ -3059,9 +3349,17 @@ async function handleApiInner(
         event: 'disclosure_sent',
         reference: record.bookingReference,
         toClientEmail: record.clientEmail,
-        subject: `Disclosure Form for Your Session — ${record.bookingReference}`,
-        summary: `RainSmiles Ink sent you "${record.title}". Sign digitally in your Client Account Files Vault or download/print and upload a signed copy.`,
+        subject: `Action Required: Disclosure & Consent Form — ${record.bookingReference}`,
+        summary: `RainSmiles Ink sent you "${record.title}" for your upcoming tattoo session. This must be completed prior to tattooing.`,
+        nextSteps: [
+          'Option 1 (Fastest): Sign in to your Client Account (/account), open the Files Vault tab, fill out the health & emergency details, draw your signature, and submit digitally.',
+          'Option 2 (Paper Copy): Download/print the branded Disclosure PDF from your account, sign by hand, and upload a clear photo/scan or bring it on session day.',
+          'Remember to bring valid government photo ID (18+ required).',
+        ],
         trackingUrl: `${url.origin}/account`,
+        ctaLabel: 'Open Files Vault & Sign Form',
+        secondaryUrl: `${url.origin}/track?ref=${encodeURIComponent(record.bookingReference)}`,
+        secondaryLabel: 'View Booking Tracker',
       });
       return jsonResponse(record, 201);
     }
@@ -3130,6 +3428,186 @@ async function handleApiInner(
           headers: supabaseHeaders(env),
         }).catch(() => {});
       }
+      return jsonResponse({ ok: true });
+    }
+
+    // Admin Resend Quote Email
+    const resendQuoteMatch = pathname.match(/^\/api\/admin\/bookings\/([^/]+)\/resend-quote$/);
+    if (resendQuoteMatch && request.method === 'POST') {
+      const id = resendQuoteMatch[1]!;
+      const bkRes = await fetch(
+        sbUrl(env, `/rest/v1/bookings?select=*&id=eq.${encodeURIComponent(id)}&limit=1`),
+        { headers: supabaseHeaders(env) }
+      );
+      const rows = bkRes.ok ? ((await bkRes.json()) as Array<Record<string, unknown>>) : [];
+      if (!rows[0]) return jsonResponse({ error: 'Booking not found.' }, 404);
+      const base = mapSupabaseBooking(rows[0]);
+      const metaMap = await readBookingMetaMap(env, base.reference);
+      const mapped = applyBookingMeta(base, metaMap.get(base.reference.toLowerCase()));
+      if (mapped.quotedTotalZar === null) {
+        return jsonResponse({ error: 'No quotation has been issued for this booking yet.' }, 400);
+      }
+      const edgeCms = await fetchEdgeCms(env);
+      const bank = edgeCms.studioSettings;
+      const result = await dispatchStudioNotification(env, {
+        event: 'quote_issued',
+        reference: mapped.reference,
+        toClientEmail: mapped.clientEmail,
+        subject: `Reminder: Your RainSmiles Ink Quote — ${mapped.reference}`,
+        summary: `Hi ${mapped.clientName}, here is a reminder copy of your RainSmiles Ink quotation: R${mapped.quotedTotalZar}.00 (${mapped.depositPercent}% manual EFT deposit required: R${mapped.depositZar}.00; remaining balance R${mapped.finalBalanceZar}.00 due on completion).${mapped.quoteNotes ? ` Artist notes: ${mapped.quoteNotes}` : ''}`,
+        nextSteps: [
+          'Step 1: Open your booking tracker link below to review and Accept or Decline your quotation.',
+          `Step 2: Pay the ${mapped.depositPercent}% deposit (R${mapped.depositZar}.00) via manual EFT using reference ${mapped.reference}. Bank: ${bank.bankName} | Account: ${bank.accountNumber} | Branch: ${bank.branchCode} | Name: ${bank.accountHolder}.`,
+          'Step 3: Upload your EFT Proof of Payment on the tracking page.',
+          'Step 4: Sign your Disclosure & Consent Form in your Client Account Files Vault (/account) before your session.',
+        ],
+        trackingUrl: `${url.origin}/track?ref=${encodeURIComponent(mapped.reference)}`,
+        ctaLabel: 'Review & Accept Quote',
+        secondaryUrl: `${url.origin}/account`,
+        secondaryLabel: 'Open Client Account & Disclosure Form',
+        payload: {
+          clientName: mapped.clientName,
+          artist: mapped.artistName,
+          slotDate: mapped.slotDate,
+          slotTime: mapped.slotTime,
+          quotedTotal: `R${mapped.quotedTotalZar}.00`,
+          depositDue: `R${mapped.depositZar}.00 (${mapped.depositPercent}%)`,
+          finalBalance: `R${mapped.finalBalanceZar}.00`,
+          eftReference: mapped.reference,
+        },
+      });
+      return jsonResponse({ ok: result.dispatched, channel: result.channel, error: result.error || null });
+    }
+
+    // Admin Resend Disclosure Form Reminder
+    const resendDiscMatch = pathname.match(/^\/api\/admin\/disclosures\/([^/]+)\/resend$/);
+    if (resendDiscMatch && request.method === 'POST') {
+      const discId = resendDiscMatch[1]!;
+      const all = await readEdgeDisclosuresRaw(env);
+      const disc = all.find((d) => d.id === discId);
+      if (!disc) return jsonResponse({ error: 'Disclosure form not found.' }, 404);
+      const result = await dispatchStudioNotification(env, {
+        event: 'disclosure_sent',
+        reference: disc.bookingReference,
+        toClientEmail: disc.clientEmail,
+        subject: `Reminder: Please Complete Your Disclosure Form — ${disc.bookingReference}`,
+        summary: `This is a friendly reminder to complete "${disc.title}" before your RainSmiles Ink tattoo session.`,
+        nextSteps: [
+          'Option 1 (Fastest): Sign in to your Client Account (/account), open the Files Vault tab, fill out the health & emergency details, draw your signature, and submit digitally.',
+          'Option 2 (Paper Copy): Download/print the branded Disclosure PDF from your account, sign by hand, and upload a scan/photo or bring it on session day.',
+          'Bring valid government photo ID (18+ required).',
+        ],
+        trackingUrl: `${url.origin}/account`,
+        ctaLabel: 'Open Files Vault & Sign Form',
+        secondaryUrl: `${url.origin}/track?ref=${encodeURIComponent(disc.bookingReference)}`,
+        secondaryLabel: 'View Booking Tracker',
+      });
+      return jsonResponse({ ok: result.dispatched, channel: result.channel, error: result.error || null });
+    }
+
+    // Admin Healed Photos Review & Publish Routes
+    if (pathname === '/api/admin/healed-photos' && request.method === 'GET') {
+      const all = await readEdgeHealedRaw(env);
+      const resolved = await resolveHealedSignedUrls(env, all);
+      return jsonResponse({ items: resolved });
+    }
+
+    const publishHealedMatch = pathname.match(/^\/api\/admin\/healed-photos\/([^/]+)\/publish$/);
+    if (publishHealedMatch && request.method === 'POST') {
+      const id = publishHealedMatch[1]!;
+      const body = (await request.json().catch(() => ({}))) as {
+        title?: string;
+        timeframe?: string;
+        caption?: string;
+      };
+      const all = await readEdgeHealedRaw(env);
+      const idx = all.findIndex((h) => h.id === id);
+      if (idx === -1) return jsonResponse({ error: 'Healed photo submission not found.' }, 404);
+      const item = all[idx]!;
+
+      // Copy image into public URL (base64 data URI for Worker KV compatibility)
+      let publicUrl = item.previewSignedUrl || '';
+      if (publicUrl.startsWith('sb://') && hasSupabaseService(env)) {
+        const rest = publicUrl.slice('sb://'.length);
+        const slashIdx = rest.indexOf('/');
+        if (slashIdx > 0) {
+          const bucket = rest.slice(0, slashIdx);
+          const objPath = rest.slice(slashIdx + 1);
+          const dlRes = await fetch(sbUrl(env, `/storage/v1/object/${bucket}/${objPath}`), {
+            headers: supabaseHeaders(env),
+          });
+          if (dlRes.ok) {
+            const bytes = new Uint8Array(await dlRes.arrayBuffer());
+            const contentType = dlRes.headers.get('content-type') || item.photoMeta.mimeType || 'image/jpeg';
+            let binary = '';
+            for (let i = 0; i < bytes.byteLength; i += 1) binary += String.fromCharCode(bytes[i]!);
+            publicUrl = `data:${contentType};base64,${btoa(binary)}`;
+          }
+        }
+      }
+
+      const title = String(body.title || item.title).trim().slice(0, 100) || item.title;
+      const timeframe = String(body.timeframe || item.timeframe).trim().slice(0, 60) || item.timeframe;
+      const caption = String(body.caption ?? item.caption).trim().slice(0, 300);
+      const galleryId = `healed-${crypto.randomUUID().slice(0, 8)}`;
+      const now = new Date().toISOString();
+
+      const updated: HealedPhotoSubmission = {
+        ...item,
+        status: 'published',
+        title,
+        timeframe,
+        caption,
+        publicImageUrl: publicUrl,
+        reviewedAt: now,
+      };
+      all[idx] = updated;
+      await persistEdgeHealed(env, all);
+
+      // Append to edge CMS healedGallery and persist
+      const cms = await fetchEdgeCms(env);
+      const nextCms: CmsContent = {
+        ...cms,
+        healedGallery: [
+          {
+            id: galleryId,
+            title,
+            timeframe,
+            caption: caption || `Shared by ${item.clientName} (${timeframe}).`,
+            imageUrl: publicUrl,
+            alt: `${title} — ${timeframe}`,
+          },
+          ...cms.healedGallery,
+        ],
+      };
+      if (env.PROFILE_CACHE) {
+        await env.PROFILE_CACHE.put(CMS_CACHE_KEY, JSON.stringify(nextCms));
+      }
+      if (hasSupabaseService(env)) {
+        await fetch(sbUrl(env, '/rest/v1/audit_logs'), {
+          method: 'POST',
+          headers: supabaseHeaders(env, { Prefer: 'return=minimal' }),
+          body: JSON.stringify({
+            booking_id: null,
+            booking_reference: item.bookingReference,
+            actor: session.email,
+            action: 'healed_photo_published',
+            details: `Published healed photo "${title}" (${timeframe}) from ${item.clientName}.`,
+          }),
+        }).catch(() => {});
+      }
+      const [resolved] = await resolveHealedSignedUrls(env, [updated]);
+      return jsonResponse(resolved || updated);
+    }
+
+    const delHealedMatch = pathname.match(/^\/api\/admin\/healed-photos\/([^/]+)$/);
+    if (delHealedMatch && request.method === 'DELETE') {
+      const id = delHealedMatch[1]!;
+      const all = await readEdgeHealedRaw(env);
+      await persistEdgeHealed(
+        env,
+        all.filter((h) => h.id !== id)
+      );
       return jsonResponse({ ok: true });
     }
 

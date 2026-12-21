@@ -2,6 +2,7 @@ import { useEffect, useState, type ChangeEvent, type FormEvent } from 'react';
 import {
   Calendar,
   Check,
+  ChevronDown,
   Copy,
   FileDown,
   MessageCircle,
@@ -20,9 +21,8 @@ import {
   type SubmitBookingRequestResponse,
 } from '../services/bookingApi.ts';
 import type { AvailableSlotsResponse } from '../types/studio.ts';
-import { buildClientWhatsAppHref } from './WhatsAppButton.tsx';
-import { MediaMiniEditorModal, type MediaMiniEditorResult } from './MediaMiniEditorModal.tsx';
-import { downloadBrandedDisclosurePdf } from '../utils/disclosurePdf.ts';
+import { broadcastActiveReference, buildClientWhatsAppHref } from './WhatsAppButton.tsx';
+import { useToast } from './StatusToast.tsx';
 
 interface BookingModalProps {
   open: boolean;
@@ -55,6 +55,7 @@ const ALLOWED_TYPES = BUSINESS_CONFIG.bookingPolicy.allowedMimeTypes as readonly
 export function BookingModal({ open, onClose }: BookingModalProps) {
   const { cms } = useCms();
   const { client, loading: authLoading, register, login } = useClientAuth();
+  const { showToast } = useToast();
 
   const [mode, setMode] = useState<'request' | 'track'>('request');
   const [authMode, setAuthMode] = useState<'register' | 'login'>('register');
@@ -90,7 +91,6 @@ export function BookingModal({ open, onClose }: BookingModalProps) {
   const [placement, setPlacement] = useState('');
   const [storyNotes, setStoryNotes] = useState('');
   const [refFile, setRefFile] = useState<File | null>(null);
-  const [pendingRefFile, setPendingRefFile] = useState<File | null>(null);
 
   const [copied, setCopied] = useState(false);
   const [submitting, setSubmitting] = useState(false);
@@ -142,11 +142,11 @@ export function BookingModal({ open, onClose }: BookingModalProps) {
   useEffect(() => {
     if (!open) return;
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' && !pendingRefFile) onClose();
+      if (e.key === 'Escape') onClose();
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [open, onClose, pendingRefFile]);
+  }, [open, onClose]);
 
   if (!open) return null;
 
@@ -174,12 +174,7 @@ export function BookingModal({ open, onClose }: BookingModalProps) {
       setRefFile(file);
       return;
     }
-    setPendingRefFile(file);
-  };
-
-  const handleRefEditorConfirm = (result: MediaMiniEditorResult) => {
-    setPendingRefFile(null);
-    setRefFile(result.file);
+    setRefFile(file);
   };
 
   const copyReference = async (text: string) => {
@@ -248,8 +243,12 @@ export function BookingModal({ open, onClose }: BookingModalProps) {
             : null,
       });
       setConfirmation(result);
+      broadcastActiveReference(result.reference);
+      showToast(`Booking request ${result.reference} submitted.`, 'success');
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Unable to submit booking request.');
+      const msg = err instanceof Error ? err.message : 'Unable to submit booking request.';
+      setError(msg);
+      showToast(msg, 'error');
     } finally {
       setSubmitting(false);
     }
@@ -278,10 +277,10 @@ export function BookingModal({ open, onClose }: BookingModalProps) {
       aria-modal="false"
       aria-label="Request Tattoo Quote & Booking"
       data-native-cursor="true"
-      className="fixed bottom-4 right-4 z-50 flex max-h-[88vh] w-[calc(100vw-2rem)] max-w-[420px] flex-col overflow-hidden border border-[#D4A857]/45 bg-[#0B1F3D]/98 text-[#F6EFE0] shadow-[0_24px_60px_rgba(0,0,0,0.7)] backdrop-blur-md sm:bottom-6 sm:right-6"
+      className="animate-sheet-up fixed inset-x-0 bottom-0 z-50 flex max-h-[90dvh] w-full flex-col overflow-hidden rounded-t-lg border border-[#D4A857]/45 bg-[#0B1F3D]/98 pb-[env(safe-area-inset-bottom,0px)] text-[#F6EFE0] shadow-[0_24px_60px_rgba(0,0,0,0.75)] backdrop-blur-md sm:inset-x-auto sm:bottom-6 sm:right-6 sm:max-h-[88dvh] sm:w-[calc(100vw-2rem)] sm:max-w-[420px] sm:rounded-sm sm:pb-0"
     >
       {/* Header */}
-      <div className="flex items-center justify-between border-b border-[#D4A857]/25 px-5 py-3">
+      <div className="flex items-center justify-between border-b border-[#D4A857]/25 px-5 py-2.5">
         <p className="font-display text-xs font-semibold tracking-[0.14em] text-[#EED084]">
           REQUEST QUOTE &amp; BOOK SESSION
         </p>
@@ -289,7 +288,7 @@ export function BookingModal({ open, onClose }: BookingModalProps) {
           type="button"
           onClick={onClose}
           aria-label="Close booking overlay"
-          className="p-1 text-[#C7B897] transition-colors hover:text-[#F6EFE0]"
+          className="inline-flex h-11 w-11 min-h-[44px] min-w-[44px] items-center justify-center rounded-sm text-[#C7B897] transition-colors hover:text-[#F6EFE0]"
         >
           <X className="h-4 w-4" />
         </button>
@@ -303,7 +302,7 @@ export function BookingModal({ open, onClose }: BookingModalProps) {
             setMode('request');
             setError(null);
           }}
-          className={`py-2 transition-colors ${
+          className={`min-h-[44px] py-2 transition-colors ${
             mode === 'request'
               ? 'border-b-2 border-[#D4A857] text-[#EED084]'
               : 'text-[#C7B897] hover:text-[#F6EFE0]'
@@ -317,7 +316,7 @@ export function BookingModal({ open, onClose }: BookingModalProps) {
             setMode('track');
             setError(null);
           }}
-          className={`py-2 transition-colors ${
+          className={`min-h-[44px] py-2 transition-colors ${
             mode === 'track'
               ? 'border-b-2 border-[#D4A857] text-[#EED084]'
               : 'text-[#C7B897] hover:text-[#F6EFE0]'
@@ -628,36 +627,48 @@ export function BookingModal({ open, onClose }: BookingModalProps) {
                   <label htmlFor="bk-artist" className="block text-xs text-[#C7B897]">
                     Select Artist
                   </label>
-                  <select
-                    id="bk-artist"
-                    value={artistId}
-                    onChange={(e) => setArtistId(e.target.value)}
-                    className="mt-1 w-full rounded-sm border border-[#D4A857]/30 bg-[#06142B] px-3 py-2 text-sm text-[#F6EFE0]"
-                  >
-                    {activeArtists.map((a) => (
-                      <option key={a.id} value={a.id}>
-                        {a.name} — {a.specialtyLabel}
-                      </option>
-                    ))}
-                  </select>
+                  <div className="relative mt-1">
+                    <select
+                      id="bk-artist"
+                      value={artistId}
+                      onChange={(e) => setArtistId(e.target.value)}
+                      className="w-full appearance-none rounded-sm border border-[#D4A857]/30 bg-[#06142B] py-2 pl-3 pr-9 text-sm text-[#F6EFE0]"
+                    >
+                      {activeArtists.map((a) => (
+                        <option key={a.id} value={a.id}>
+                          {a.name} — {a.specialtyLabel}
+                        </option>
+                      ))}
+                    </select>
+                    <ChevronDown
+                      className="pointer-events-none absolute right-2.5 top-1/2 h-4 w-4 -translate-y-1/2 text-[#D4A857]"
+                      aria-hidden="true"
+                    />
+                  </div>
                 </div>
 
                 <div>
                   <label htmlFor="bk-style" className="block text-xs text-[#C7B897]">
                     Design Direction (Custom Quoted)
                   </label>
-                  <select
-                    id="bk-style"
-                    value={styleId}
-                    onChange={(e) => setStyleId(e.target.value)}
-                    className="mt-1 w-full rounded-sm border border-[#D4A857]/30 bg-[#06142B] px-3 py-2 text-sm text-[#F6EFE0]"
-                  >
-                    {BUSINESS_CONFIG.tattooStyles.map((s) => (
-                      <option key={s.id} value={s.id}>
-                        {s.name}
-                      </option>
-                    ))}
-                  </select>
+                  <div className="relative mt-1">
+                    <select
+                      id="bk-style"
+                      value={styleId}
+                      onChange={(e) => setStyleId(e.target.value)}
+                      className="w-full appearance-none rounded-sm border border-[#D4A857]/30 bg-[#06142B] py-2 pl-3 pr-9 text-sm text-[#F6EFE0]"
+                    >
+                      {BUSINESS_CONFIG.tattooStyles.map((s) => (
+                        <option key={s.id} value={s.id}>
+                          {s.name}
+                        </option>
+                      ))}
+                    </select>
+                    <ChevronDown
+                      className="pointer-events-none absolute right-2.5 top-1/2 h-4 w-4 -translate-y-1/2 text-[#D4A857]"
+                      aria-hidden="true"
+                    />
+                  </div>
                 </div>
 
                 <div>
@@ -825,19 +836,21 @@ export function BookingModal({ open, onClose }: BookingModalProps) {
                 ) : (
                   <button
                     type="button"
-                    onClick={() =>
-                      void downloadBrandedDisclosurePdf({
-                        reference,
-                        clientName: clientName || undefined,
-                        clientEmail: clientEmail || undefined,
-                        clientPhone: clientPhone || undefined,
-                        artistName: activeArtists.find((a) => a.id === artistId)?.name,
-                        slotDate,
-                        slotTime,
-                        placement: placement || undefined,
-                        businessRegNumber: cms.studioSettings.businessRegNumber,
-                      })
-                    }
+                    onClick={() => {
+                      void import('../utils/disclosurePdf.ts').then(({ downloadBrandedDisclosurePdf }) =>
+                        downloadBrandedDisclosurePdf({
+                          reference,
+                          clientName: clientName || undefined,
+                          clientEmail: clientEmail || undefined,
+                          clientPhone: clientPhone || undefined,
+                          artistName: activeArtists.find((a) => a.id === artistId)?.name,
+                          slotDate,
+                          slotTime,
+                          placement: placement || undefined,
+                          businessRegNumber: cms.studioSettings.businessRegNumber,
+                        })
+                      );
+                    }}
                     className="inline-flex items-center gap-1.5 text-[11px] text-[#EED084] underline underline-offset-4 hover:text-[#F6EFE0]"
                   >
                     <FileDown className="h-3.5 w-3.5" aria-hidden="true" />
@@ -866,14 +879,6 @@ export function BookingModal({ open, onClose }: BookingModalProps) {
           </form>
         )}
       </div>
-
-      <MediaMiniEditorModal
-        file={pendingRefFile}
-        title="Crop / Adjust Tattoo Design Reference"
-        contextHint="reference"
-        onCancel={() => setPendingRefFile(null)}
-        onConfirm={handleRefEditorConfirm}
-      />
     </div>
   );
 }

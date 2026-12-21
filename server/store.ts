@@ -7,6 +7,7 @@ import type {
   BookingRecord,
   DisclosureFormRecord,
   GoogleBusinessProfileData,
+  HealedPhotoSubmission,
   UploadedFileMeta,
 } from '../src/types/studio.ts';
 import { BUSINESS_CONFIG } from '../src/config/business.ts';
@@ -37,6 +38,7 @@ export interface StoreState {
   admin: AdminCredentialRecord | null;
   clientAccounts: ClientAccountRecord[];
   disclosures: DisclosureFormRecord[];
+  healedSubmissions: HealedPhotoSubmission[];
   bookings: BookingRecord[];
   blockedSlots: BlockedSlot[];
   auditLogs: AuditLogEntry[];
@@ -55,6 +57,7 @@ export const PROOFS_DIR = path.join(PRIVATE_UPLOADS_DIR, 'proofs-of-payment');
 export const REFS_DIR = path.join(PRIVATE_UPLOADS_DIR, 'booking-references');
 export const RECEIPTS_DIR = path.join(PRIVATE_UPLOADS_DIR, 'final-receipts');
 export const DISCLOSURES_DIR = path.join(PRIVATE_UPLOADS_DIR, 'disclosures');
+export const HEALED_DIR = path.join(PRIVATE_UPLOADS_DIR, 'healed-submissions');
 export const PUBLIC_MEDIA_DIR = path.join(DATA_DIR, 'public_media');
 
 function ensureDirs(): void {
@@ -63,6 +66,7 @@ function ensureDirs(): void {
   fs.mkdirSync(REFS_DIR, { recursive: true });
   fs.mkdirSync(RECEIPTS_DIR, { recursive: true });
   fs.mkdirSync(DISCLOSURES_DIR, { recursive: true });
+  fs.mkdirSync(HEALED_DIR, { recursive: true });
   fs.mkdirSync(PUBLIC_MEDIA_DIR, { recursive: true });
 }
 
@@ -71,6 +75,7 @@ function defaultState(): StoreState {
     admin: null,
     clientAccounts: [],
     disclosures: [],
+    healedSubmissions: [],
     bookings: [],
     blockedSlots: [],
     auditLogs: [],
@@ -163,6 +168,7 @@ export function loadStore(): StoreState {
         admin: parsed.admin ?? null,
         clientAccounts: Array.isArray(parsed.clientAccounts) ? parsed.clientAccounts : [],
         disclosures: Array.isArray(parsed.disclosures) ? parsed.disclosures : [],
+        healedSubmissions: Array.isArray(parsed.healedSubmissions) ? parsed.healedSubmissions : [],
         bookings: Array.isArray(parsed.bookings)
           ? parsed.bookings.map((b) => normalizeBookingRecord(b))
           : [],
@@ -344,7 +350,8 @@ export type PrivateBucket =
   | 'proofs-of-payment'
   | 'booking-references'
   | 'final-receipts'
-  | 'disclosures';
+  | 'disclosures'
+  | 'healed-submissions';
 
 // Short-lived signed file URLs (valid for 5 minutes)
 export interface FileTokenPayload {
@@ -392,7 +399,8 @@ export function verifyFileToken(token: string): FileTokenPayload | null {
       payload.bucket !== 'proofs-of-payment' &&
       payload.bucket !== 'booking-references' &&
       payload.bucket !== 'final-receipts' &&
-      payload.bucket !== 'disclosures'
+      payload.bucket !== 'disclosures' &&
+      payload.bucket !== 'healed-submissions'
     ) {
       return null;
     }
@@ -416,10 +424,37 @@ export function resolvePrivateFilePath(
       ? RECEIPTS_DIR
       : bucket === 'disclosures'
       ? DISCLOSURES_DIR
+      : bucket === 'healed-submissions'
+      ? HEALED_DIR
       : REFS_DIR;
   const resolved = path.resolve(baseDir, path.basename(storedName));
   if (!resolved.startsWith(baseDir + path.sep)) return null;
   return resolved;
+}
+
+export function publishPrivateImageToPublicMedia(
+  bucket: PrivateBucket,
+  storedName: string
+): { url: string; storedName: string } {
+  ensureDirs();
+  const srcPath = resolvePrivateFilePath(bucket, storedName);
+  if (!srcPath || !fs.existsSync(srcPath)) {
+    throw new Error('Source image file not found.');
+  }
+  const buffer = fs.readFileSync(srcPath);
+  const verifiedMime = detectPublicMediaMime(buffer);
+  if (!verifiedMime || !verifiedMime.startsWith('image/')) {
+    throw new Error('Only authentic JPG, PNG, or WebP images can be published to the gallery.');
+  }
+  const ext =
+    verifiedMime === 'image/png' ? '.png' : verifiedMime === 'image/webp' ? '.webp' : '.jpg';
+  const pubName = `${crypto.randomUUID()}${ext}`;
+  const target = path.resolve(PUBLIC_MEDIA_DIR, path.basename(pubName));
+  if (!target.startsWith(PUBLIC_MEDIA_DIR + path.sep)) {
+    throw new Error('Invalid destination media path.');
+  }
+  fs.writeFileSync(target, buffer);
+  return { url: `/api/media/${pubName}`, storedName: pubName };
 }
 
 // Strict magic-byte validation for PDF, JPEG, PNG

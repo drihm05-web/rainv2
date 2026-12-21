@@ -118,9 +118,33 @@ export async function saveConsentPreference(level: 'essential' | 'all'): Promise
 
 // --- Auth & Admin APIs ---
 
-export async function fetchAuthStatus(): Promise<AuthStatusResponse> {
-  const res = await fetch('/api/auth/status', { credentials: 'same-origin' });
-  return readJson<AuthStatusResponse>(res);
+const AUTH_STATUS_CACHE_TTL_MS = 5000;
+let cachedAuthStatus: { value: AuthStatusResponse; expiresAt: number } | null = null;
+let inflightAuthStatus: Promise<AuthStatusResponse> | null = null;
+
+export function invalidateAuthStatusCache(): void {
+  cachedAuthStatus = null;
+  inflightAuthStatus = null;
+}
+
+export async function fetchAuthStatus(forceRefresh = false): Promise<AuthStatusResponse> {
+  if (!forceRefresh && cachedAuthStatus && Date.now() < cachedAuthStatus.expiresAt) {
+    return cachedAuthStatus.value;
+  }
+  if (!forceRefresh && inflightAuthStatus) {
+    return inflightAuthStatus;
+  }
+  const req = fetch('/api/auth/status', { credentials: 'same-origin' })
+    .then((res) => readJson<AuthStatusResponse>(res))
+    .then((value) => {
+      cachedAuthStatus = { value, expiresAt: Date.now() + AUTH_STATUS_CACHE_TTL_MS };
+      return value;
+    })
+    .finally(() => {
+      if (inflightAuthStatus === req) inflightAuthStatus = null;
+    });
+  inflightAuthStatus = req;
+  return req;
 }
 
 export async function setupAdminAccount(
@@ -133,7 +157,9 @@ export async function setupAdminAccount(
     credentials: 'same-origin',
     body: JSON.stringify({ email, password }),
   });
-  return readJson(res);
+  const data = await readJson<{ ok: boolean; email: string; role: string }>(res);
+  invalidateAuthStatusCache();
+  return data;
 }
 
 export async function loginAdmin(
@@ -146,7 +172,9 @@ export async function loginAdmin(
     credentials: 'same-origin',
     body: JSON.stringify({ email, password }),
   });
-  return readJson(res);
+  const data = await readJson<{ ok: boolean; email: string; role: string }>(res);
+  invalidateAuthStatusCache();
+  return data;
 }
 
 export async function logoutAdmin(): Promise<void> {
@@ -155,6 +183,7 @@ export async function logoutAdmin(): Promise<void> {
     headers: MUTATION_HEADERS,
     credentials: 'same-origin',
   });
+  invalidateAuthStatusCache();
 }
 
 export interface AdminBookingsResponse {
@@ -519,4 +548,81 @@ export async function sendAdminTestEmail(email?: string): Promise<{
   });
   return readJson(res);
 }
+
+// --- Resend Reminders & Healed Tattoo Photos ---
+
+export async function resendAdminQuote(
+  bookingId: string
+): Promise<{ ok: boolean; channel: string; error: string | null }> {
+  const res = await fetch(`/api/admin/bookings/${encodeURIComponent(bookingId)}/resend-quote`, {
+    method: 'POST',
+    headers: MUTATION_HEADERS,
+    credentials: 'same-origin',
+  });
+  return readJson(res);
+}
+
+export async function resendAdminDisclosure(
+  disclosureId: string
+): Promise<{ ok: boolean; channel: string; error: string | null }> {
+  const res = await fetch(`/api/admin/disclosures/${encodeURIComponent(disclosureId)}/resend`, {
+    method: 'POST',
+    headers: MUTATION_HEADERS,
+    credentials: 'same-origin',
+  });
+  return readJson(res);
+}
+
+export async function fetchClientHealedPhotos(): Promise<{
+  items: import('../types/studio.ts').HealedPhotoSubmission[];
+}> {
+  const res = await fetch('/api/client/healed-photos', { credentials: 'same-origin' });
+  return readJson(res);
+}
+
+export async function submitClientHealedPhoto(payload: {
+  photo: { name: string; mimeType: string; base64Data: string };
+  title: string;
+  timeframe: string;
+  caption: string;
+  bookingReference: string;
+}): Promise<import('../types/studio.ts').HealedPhotoSubmission> {
+  const res = await fetch('/api/client/healed-photos', {
+    method: 'POST',
+    headers: MUTATION_HEADERS,
+    credentials: 'same-origin',
+    body: JSON.stringify(payload),
+  });
+  return readJson(res);
+}
+
+export async function fetchAdminHealedPhotos(): Promise<{
+  items: import('../types/studio.ts').HealedPhotoSubmission[];
+}> {
+  const res = await fetch('/api/admin/healed-photos', { credentials: 'same-origin' });
+  return readJson(res);
+}
+
+export async function publishAdminHealedPhoto(
+  id: string,
+  payload: { title?: string; timeframe?: string; caption?: string }
+): Promise<import('../types/studio.ts').HealedPhotoSubmission> {
+  const res = await fetch(`/api/admin/healed-photos/${encodeURIComponent(id)}/publish`, {
+    method: 'POST',
+    headers: MUTATION_HEADERS,
+    credentials: 'same-origin',
+    body: JSON.stringify(payload),
+  });
+  return readJson(res);
+}
+
+export async function deleteAdminHealedPhoto(id: string): Promise<void> {
+  const res = await fetch(`/api/admin/healed-photos/${encodeURIComponent(id)}`, {
+    method: 'DELETE',
+    headers: MUTATION_HEADERS,
+    credentials: 'same-origin',
+  });
+  await readJson(res);
+}
+
 

@@ -231,3 +231,20 @@ export interface AuthStatusResponse {
   adminEmail: string | null;
   role: 'admin' | 'artist' | null;
 }
+
+export interface HealedPhotoSubmission {
+  id: string;
+  bookingReference: string;
+  clientId: string | null;
+  clientName: string;
+  clientEmail: string;
+  title: string;
+  timeframe: string;
+  caption: string;
+  status: 'pending' | 'published' | 'dismissed';
+  photoMeta: UploadedFileMeta;
+  previewSignedUrl?: string | null;
+  publicImageUrl?: string | null;
+  submittedAt: string;
+  reviewedAt?: string | null;
+}

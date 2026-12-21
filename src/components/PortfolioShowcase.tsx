@@ -116,18 +116,18 @@ export function PortfolioShowcase({ onBookStyle }: { onBookStyle?: () => void })
           aria-modal="true"
           aria-label={selected.title}
           data-native-cursor="true"
-          className="fixed inset-0 z-50 flex items-center justify-center bg-[#030A17]/95 p-4 backdrop-blur-sm sm:p-8"
+          className="fixed inset-0 z-50 flex items-end justify-center bg-[#030A17]/95 p-0 backdrop-blur-sm sm:items-center sm:p-8"
           onClick={() => setSelected(null)}
         >
           <div
-            className="relative grid w-full max-w-4xl overflow-hidden border border-[#D4A857]/40 bg-[#0B1F3D] md:grid-cols-12"
+            className="animate-sheet-up relative grid max-h-[92dvh] w-full max-w-4xl overflow-y-auto rounded-t-lg border border-[#D4A857]/40 bg-[#0B1F3D] pb-[env(safe-area-inset-bottom,0px)] sm:rounded-none sm:pb-0 md:grid-cols-12"
             onClick={(e) => e.stopPropagation()}
           >
             <button
               type="button"
               onClick={() => setSelected(null)}
               aria-label="Close lightbox"
-              className="absolute right-3 top-3 z-10 flex h-9 w-9 items-center justify-center border border-[#D4A857]/40 bg-[#06142B]/80 text-[#F6EFE0] transition-colors hover:border-[#EED084] hover:text-[#EED084]"
+              className="absolute right-3 top-3 z-10 flex h-11 w-11 min-h-[44px] min-w-[44px] items-center justify-center rounded-sm border border-[#D4A857]/40 bg-[#06142B]/85 text-[#F6EFE0] transition-colors hover:border-[#EED084] hover:text-[#EED084]"
             >
               <X className="h-4 w-4" />
             </button>

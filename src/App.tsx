@@ -1,4 +1,4 @@
-import { Suspense, lazy, useEffect, useState } from 'react';
+import { Suspense, lazy, useEffect, useRef, useState } from 'react';
 import { Calendar } from 'lucide-react';
 import { BUSINESS_CONFIG } from './config/business.ts';
 import { CmsProvider } from './context/CmsContext.tsx';
@@ -11,9 +11,14 @@ import { SiteHeader } from './components/SiteHeader.tsx';
 import { SiteFooter } from './components/SiteFooter.tsx';
 import { TattooCursor } from './components/TattooCursor.tsx';
 import { ConsentBanner } from './components/ConsentBanner.tsx';
-import { BookingModal } from './components/BookingModal.tsx';
+import { ToastProvider } from './components/StatusToast.tsx';
 import { WhatsAppButton } from './components/WhatsAppButton.tsx';
 import { HomePage } from './pages/HomePage.tsx';
+
+// Code-split BookingModal (only downloaded when a user clicks Book / Request Quote)
+const BookingModal = lazy(() =>
+  import('./components/BookingModal.tsx').then((m) => ({ default: m.BookingModal }))
+);
 
 // Code-split secondary & admin routes to keep mobile JS bundles lean
 const AboutPage = lazy(() => import('./pages/AboutPage.tsx').then((m) => ({ default: m.AboutPage })));
@@ -56,10 +61,29 @@ const ROUTE_TITLES: Record<string, string> = {
 function AppShell() {
   const { pathname, navigate } = useRouter();
   const [bookingOpen, setBookingOpen] = useState(false);
+  const [hasOpenedBooking, setHasOpenedBooking] = useState(false);
   const [profile, setProfile] = useState<GoogleBusinessProfileData | null>(null);
   const [profileLoading, setProfileLoading] = useState(true);
+  const [footerVisible, setFooterVisible] = useState(false);
+  const footerSentinelRef = useRef<HTMLDivElement | null>(null);
 
   const isAdminRoute = pathname.startsWith('/admin');
+
+  useEffect(() => {
+    const el = footerSentinelRef.current;
+    if (!el || isAdminRoute || typeof IntersectionObserver === 'undefined') {
+      setFooterVisible(false);
+      return;
+    }
+    const observer = new IntersectionObserver(
+      (entries) => {
+        setFooterVisible(Boolean(entries[0]?.isIntersecting));
+      },
+      { threshold: 0.05 }
+    );
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [isAdminRoute, pathname]);
 
   useEffect(() => {
     if (pathname === '/styles') {
@@ -86,7 +110,10 @@ function AppShell() {
     };
   }, []);
 
-  const openBooking = () => setBookingOpen(true);
+  const openBooking = () => {
+    setHasOpenedBooking(true);
+    setBookingOpen(true);
+  };
 
   const renderRoute = () => {
     switch (pathname) {
@@ -140,14 +167,14 @@ function AppShell() {
   };
 
   return (
-    <div className="flex min-h-screen flex-col bg-[#06142B] text-[#F6EFE0]">
+    <div className="flex min-h-[100dvh] flex-col bg-[#06142B] text-[#F6EFE0]">
       <TattooCursor />
       {!isAdminRoute && <SiteHeader onOpenBooking={openBooking} />}
 
-      <main className="flex-1">
+      <main className="flex-1 pb-[calc(6.5rem+env(safe-area-inset-bottom,0px))] sm:pb-20">
         <Suspense
           fallback={
-            <div className="flex min-h-[50vh] items-center justify-center text-sm text-[#C7B897]">
+            <div className="flex min-h-[50dvh] items-center justify-center text-sm text-[#C7B897]">
               Loading…
             </div>
           }
@@ -156,29 +183,44 @@ function AppShell() {
         </Suspense>
       </main>
 
-      {!isAdminRoute && <SiteFooter mapsUrl={profile?.googleMapsUri} />}
-
-      {/* Bottom-left floating WhatsApp trigger (public routes only) */}
-      {!isAdminRoute && !bookingOpen && <WhatsAppButton />}
-
-      {/* Bottom-right floating Request Quote trigger (public routes only) */}
-      {!isAdminRoute && !bookingOpen && (
-        <button
-          type="button"
-          onClick={openBooking}
-          data-native-cursor="true"
-          className="fixed bottom-5 right-5 z-30 inline-flex items-center gap-2 rounded-sm border border-[#EED084]/60 bg-[#D4A857] px-4 py-2.5 text-xs font-semibold tracking-[0.08em] text-[#06142B] shadow-[0_12px_32px_rgba(0,0,0,0.5)] transition-colors hover:bg-[#EED084]"
-        >
-          <Calendar className="h-3.5 w-3.5" aria-hidden="true" />
-          REQUEST QUOTE
-        </button>
+      {!isAdminRoute && (
+        <div ref={footerSentinelRef}>
+          <SiteFooter mapsUrl={profile?.googleMapsUri} />
+        </div>
       )}
 
-      {/* Quotation Request & Track Overlay (no page navigation, zero AdSense inside) */}
-      <BookingModal open={bookingOpen} onClose={() => setBookingOpen(false)} />
+      {/* Bottom-right stacked WhatsApp + Request Quote controls (safe-area aware, hides over footer) */}
+      {!isAdminRoute && !bookingOpen && (
+        <div
+          aria-hidden={footerVisible || undefined}
+          className={`fab-safe-bottom fixed right-4 z-30 flex flex-col items-end gap-2.5 transition-all duration-200 sm:right-5 sm:gap-3 ${
+            footerVisible ? 'pointer-events-none translate-y-3 opacity-0' : 'opacity-100'
+          }`}
+        >
+          <WhatsAppButton footerVisible={footerVisible} stacked />
+          <button
+            type="button"
+            onClick={openBooking}
+            aria-hidden={footerVisible || undefined}
+            tabIndex={footerVisible ? -1 : undefined}
+            data-native-cursor="true"
+            className="inline-flex min-h-[44px] items-center gap-2 rounded-sm border border-[#EED084]/60 bg-[#D4A857] px-4 py-2.5 text-xs font-semibold tracking-[0.08em] text-[#06142B] shadow-[0_12px_32px_rgba(0,0,0,0.5)] transition-colors duration-200 hover:bg-[#EED084] active:scale-[0.98]"
+          >
+            <Calendar className="h-3.5 w-3.5" aria-hidden="true" />
+            REQUEST QUOTE
+          </button>
+        </div>
+      )}
 
-      {/* Non-blocking POPIA & Cookie Consent Banner */}
-      {!isAdminRoute && <ConsentBanner />}
+      {/* Lazily loaded Quotation Request Overlay (zero bytes on initial page paint) */}
+      {hasOpenedBooking && (
+        <Suspense fallback={null}>
+          <BookingModal open={bookingOpen} onClose={() => setBookingOpen(false)} />
+        </Suspense>
+      )}
+
+      {/* Non-blocking POPIA & Cookie Consent Banner (hides while footer is in view) */}
+      {!isAdminRoute && <ConsentBanner footerVisible={footerVisible} />}
     </div>
   );
 }
@@ -188,9 +230,11 @@ export default function App() {
     <ErrorBoundary>
       <CmsProvider>
         <ClientAuthProvider>
-          <RouterProvider>
-            <AppShell />
-          </RouterProvider>
+          <ToastProvider>
+            <RouterProvider>
+              <AppShell />
+            </RouterProvider>
+          </ToastProvider>
         </ClientAuthProvider>
       </CmsProvider>
     </ErrorBoundary>

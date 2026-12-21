@@ -13,7 +13,7 @@ export function SiteFooter({ mapsUrl }: { mapsUrl?: string }) {
 
   return (
     <footer className="border-t border-[#D4A857]/20 bg-[#051024] text-[#C7B897]">
-      <div className="mx-auto max-w-7xl px-4 py-14 sm:px-6 lg:px-8">
+      <div className="mx-auto max-w-7xl px-4 pt-14 pb-[calc(3.5rem+env(safe-area-inset-bottom,0px))] sm:px-6 lg:px-8">
         <div className="grid gap-10 md:grid-cols-12">
           {/* Studio Identity */}
           <div className="md:col-span-5">
