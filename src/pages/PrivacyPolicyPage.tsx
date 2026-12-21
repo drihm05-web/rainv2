@@ -1,6 +1,9 @@
 import { BUSINESS_CONFIG } from '../config/business.ts';
+import { useCms } from '../context/CmsContext.tsx';
 
 export function PrivacyPolicyPage() {
+  const { cms } = useCms();
+  const extraNote = cms.legalNotes.privacyAdditionalNote.trim();
   return (
     <article className="mx-auto max-w-4xl px-4 py-14 sm:px-6 lg:px-8 lg:py-20">
       <header className="border-b border-[#D4A857]/25 pb-8">
@@ -86,16 +89,16 @@ export function PrivacyPolicyPage() {
             5. Third-Party Processors &amp; Cross-Border Storage
           </h2>
           <p className="mt-3">
-            Depending on deployment configuration, studio infrastructure relies on reputable processors such as Cloudflare Pages (edge hosting and caching), Supabase (Postgres database and private object storage), and Google Places API (public studio ratings and hours). Data may be processed outside South Africa subject to contractual safeguards consistent with POPIA Section 72.
+            Depending on deployment configuration, studio infrastructure relies on reputable processors such as Cloudflare Pages (edge hosting and caching), Supabase (Postgres database and private object storage), Resend (transactional booking and status emails), and Google Places API (public studio ratings and hours). Data may be processed outside South Africa subject to contractual safeguards consistent with POPIA Section 72.
           </p>
         </section>
 
         <section>
           <h2 className="font-display text-xl font-semibold text-[#EED084]">
-            6. Retention, Private Uploads &amp; Breach Procedures
+            6. Client Accounts, Private Uploads &amp; Breach Procedures
           </h2>
           <p className="mt-3">
-            Uploaded proof-of-payment PDFs/images and reference photos are stored inside private, non-public storage inaccessible to anonymous users, and opened strictly by authenticated studio staff via short-lived signed URLs. Financial verification records are retained up to five years as required for tax and accounting compliance, while unconfirmed or cancelled reference photos are periodically purged.
+            Client account profiles (first name, last name, email, phone number, and date of birth), uploaded design references, proof-of-payment receipts, digital signatures, signed disclosure scans, and associated timestamp/IP/browser audit records are stored inside private, non-public storage inaccessible to anonymous users, and opened strictly by authenticated studio staff or the owning client via short-lived signed URLs. Financial verification records are retained up to five years as required for tax and accounting compliance, while unconfirmed or cancelled reference photos are periodically purged.
           </p>
           <p className="mt-2">
             In the event of a confirmed security compromise involving personal information, {BUSINESS_CONFIG.legalName} will investigate promptly, contain access, and notify the Information Regulator of South Africa and affected individuals as required by law.
@@ -114,6 +117,15 @@ export function PrivacyPolicyPage() {
             .
           </p>
         </section>
+
+        {extraNote && (
+          <section className="border-t border-[#D4A857]/20 pt-6">
+            <h2 className="font-display text-xl font-semibold text-[#EED084]">
+              8. Additional Studio Privacy Notice
+            </h2>
+            <p className="mt-3 whitespace-pre-line">{extraNote}</p>
+          </section>
+        )}
       </div>
     </article>
   );

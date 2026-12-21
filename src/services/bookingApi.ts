@@ -5,6 +5,7 @@ import type {
   AuthStatusResponse,
   AvailableSlotsResponse,
   BlockedSlot,
+  ClientBookingStatusView,
 } from '../types/studio.ts';
 
 const MUTATION_HEADERS = {
@@ -31,7 +32,7 @@ export async function fetchAvailableSlots(
   return readJson<AvailableSlotsResponse>(res);
 }
 
-export interface SubmitBookingPayload {
+export interface SubmitBookingRequestPayload {
   reference: string;
   artistId: string;
   styleId: string;
@@ -42,11 +43,6 @@ export interface SubmitBookingPayload {
   clientPhone: string;
   placement: string;
   storyNotes: string;
-  proofOfPayment: {
-    name: string;
-    mimeType: string;
-    base64Data: string;
-  };
   referencePhoto?: {
     name: string;
     mimeType: string;
@@ -54,24 +50,61 @@ export interface SubmitBookingPayload {
   } | null;
 }
 
-export interface SubmitBookingResponse {
+export interface SubmitBookingRequestResponse {
   reference: string;
   status: string;
   slotDate: string;
   slotTime: string;
-  depositZar: number;
-  verificationWindow: string;
+  depositPercent: number;
+  trackingUrl: string;
+  notificationChannel?: string;
 }
 
-export async function submitManualEftBooking(
-  payload: SubmitBookingPayload
-): Promise<SubmitBookingResponse> {
+/** Step 1: Submit booking request WITHOUT proof of payment (awaiting quotation). */
+export async function submitBookingRequest(
+  payload: SubmitBookingRequestPayload
+): Promise<SubmitBookingRequestResponse> {
   const res = await fetch('/api/bookings', {
     method: 'POST',
     headers: MUTATION_HEADERS,
     body: JSON.stringify(payload),
   });
-  return readJson<SubmitBookingResponse>(res);
+  return readJson<SubmitBookingRequestResponse>(res);
+}
+
+/** Public client tracking lookup by Tattoo-XXXXXX reference. */
+export async function fetchBookingByReference(
+  reference: string
+): Promise<ClientBookingStatusView> {
+  const res = await fetch(`/api/bookings/${encodeURIComponent(reference.trim())}`);
+  return readJson<ClientBookingStatusView>(res);
+}
+
+/** Step 3: Client accepts or declines the issued quotation. */
+export async function respondToQuote(
+  reference: string,
+  action: 'accept' | 'decline',
+  reason?: string
+): Promise<ClientBookingStatusView> {
+  const res = await fetch(`/api/bookings/${encodeURIComponent(reference.trim())}/respond`, {
+    method: 'POST',
+    headers: MUTATION_HEADERS,
+    body: JSON.stringify({ action, reason }),
+  });
+  return readJson<ClientBookingStatusView>(res);
+}
+
+/** Step 4: Client uploads 50% deposit EFT proof of payment after accepting quote. */
+export async function uploadDepositProof(
+  reference: string,
+  proofOfPayment: { name: string; mimeType: string; base64Data: string }
+): Promise<ClientBookingStatusView> {
+  const res = await fetch(`/api/bookings/${encodeURIComponent(reference.trim())}/proof`, {
+    method: 'POST',
+    headers: MUTATION_HEADERS,
+    body: JSON.stringify({ proofOfPayment }),
+  });
+  return readJson<ClientBookingStatusView>(res);
 }
 
 export async function saveConsentPreference(level: 'essential' | 'all'): Promise<void> {
@@ -131,8 +164,12 @@ export interface AdminBookingsResponse {
   pageSize: number;
   counts: {
     all: number;
-    pending_verification: number;
+    awaiting_quotation: number;
+    quoted: number;
+    accepted: number;
+    deposit_pending_verification: number;
     confirmed: number;
+    completed: number;
     rejected: number;
     cancelled: number;
     pendingTotalZar: number;
@@ -163,6 +200,22 @@ export async function fetchAdminBookingDetail(id: string): Promise<AdminBookingD
   return readJson<AdminBookingDetail>(res);
 }
 
+/** Step 2: Admin issues quotation (50% deposit auto-calculated server-side). */
+export async function issueAdminQuote(
+  id: string,
+  quotedTotalZar: number,
+  quoteNotes: string
+): Promise<AdminBookingView> {
+  const res = await fetch(`/api/admin/bookings/${encodeURIComponent(id)}/quote`, {
+    method: 'POST',
+    headers: MUTATION_HEADERS,
+    credentials: 'same-origin',
+    body: JSON.stringify({ quotedTotalZar, quoteNotes }),
+  });
+  return readJson<AdminBookingView>(res);
+}
+
+/** Step 5: Admin approves 50% deposit or rejects/cancels with reason. */
 export async function verifyBookingDecision(
   id: string,
   decision: 'confirmed' | 'rejected' | 'cancelled',
@@ -173,6 +226,24 @@ export async function verifyBookingDecision(
     headers: MUTATION_HEADERS,
     credentials: 'same-origin',
     body: JSON.stringify({ decision, reason }),
+  });
+  return readJson<AdminBookingView>(res);
+}
+
+/** Step 6: Admin marks session completed and records final 50% balance paid. */
+export async function completeBookingSession(
+  id: string,
+  payload: {
+    method: 'eft' | 'cash';
+    notes: string;
+    receipt?: { name: string; mimeType: string; base64Data: string } | null;
+  }
+): Promise<AdminBookingView> {
+  const res = await fetch(`/api/admin/bookings/${encodeURIComponent(id)}/complete`, {
+    method: 'POST',
+    headers: MUTATION_HEADERS,
+    credentials: 'same-origin',
+    body: JSON.stringify(payload),
   });
   return readJson<AdminBookingView>(res);
 }
@@ -214,3 +285,210 @@ export async function fetchAuditLogs(
   });
   return readJson(res);
 }
+
+export async function saveAdminCms<T>(cms: T): Promise<T> {
+  const res = await fetch('/api/admin/cms', {
+    method: 'PUT',
+    headers: MUTATION_HEADERS,
+    credentials: 'same-origin',
+    body: JSON.stringify(cms),
+  });
+  return readJson<T>(res);
+}
+
+export async function uploadAdminMedia(
+  base64Data: string,
+  originalName?: string
+): Promise<{ url: string; mimeType?: string; originalName?: string; kind?: string }> {
+  const res = await fetch('/api/admin/media', {
+    method: 'POST',
+    headers: MUTATION_HEADERS,
+    credentials: 'same-origin',
+    body: JSON.stringify({ base64Data, originalName }),
+  });
+  return readJson(res);
+}
+
+// --- Client Account Auth & Portal APIs ---
+
+export interface ClientRegisterPayload {
+  firstName: string;
+  lastName: string;
+  phone: string;
+  email: string;
+  dateOfBirth: string;
+  password: string;
+}
+
+export async function fetchClientAuthStatus(): Promise<
+  import('../types/studio.ts').ClientAuthStatusResponse
+> {
+  const res = await fetch('/api/client/auth/status', { credentials: 'same-origin' });
+  return readJson(res);
+}
+
+export async function registerClientAccount(
+  payload: ClientRegisterPayload
+): Promise<import('../types/studio.ts').ClientAuthStatusResponse> {
+  const res = await fetch('/api/client/auth/register', {
+    method: 'POST',
+    headers: MUTATION_HEADERS,
+    credentials: 'same-origin',
+    body: JSON.stringify(payload),
+  });
+  return readJson(res);
+}
+
+export async function loginClientAccount(
+  email: string,
+  password: string
+): Promise<import('../types/studio.ts').ClientAuthStatusResponse> {
+  const res = await fetch('/api/client/auth/login', {
+    method: 'POST',
+    headers: MUTATION_HEADERS,
+    credentials: 'same-origin',
+    body: JSON.stringify({ email, password }),
+  });
+  return readJson(res);
+}
+
+export async function logoutClientAccount(): Promise<void> {
+  await fetch('/api/client/auth/logout', {
+    method: 'POST',
+    headers: MUTATION_HEADERS,
+    credentials: 'same-origin',
+  });
+}
+
+export async function fetchClientBookings(): Promise<{
+  bookings: ClientBookingStatusView[];
+  disclosures: import('../types/studio.ts').DisclosureFormRecord[];
+}> {
+  const res = await fetch('/api/client/bookings', { credentials: 'same-origin' });
+  return readJson(res);
+}
+
+export async function uploadFinalBalanceProof(
+  reference: string,
+  proofOfPayment: { name: string; mimeType: string; base64Data: string }
+): Promise<ClientBookingStatusView> {
+  const res = await fetch(
+    `/api/bookings/${encodeURIComponent(reference.trim())}/final-proof`,
+    {
+      method: 'POST',
+      headers: MUTATION_HEADERS,
+      credentials: 'same-origin',
+      body: JSON.stringify({ proofOfPayment }),
+    }
+  );
+  return readJson<ClientBookingStatusView>(res);
+}
+
+export async function acknowledgeDisclosureForm(
+  id: string,
+  payload: {
+    signatureName: string;
+    attestedConsent: boolean;
+    signatureDataUrl?: string | null;
+  }
+): Promise<import('../types/studio.ts').DisclosureFormRecord> {
+  const res = await fetch(`/api/client/disclosures/${encodeURIComponent(id)}/acknowledge`, {
+    method: 'POST',
+    headers: MUTATION_HEADERS,
+    credentials: 'same-origin',
+    body: JSON.stringify(payload),
+  });
+  return readJson(res);
+}
+
+export async function uploadClientSignedDisclosure(
+  id: string,
+  signedDocument: { name: string; mimeType: string; base64Data: string }
+): Promise<import('../types/studio.ts').DisclosureFormRecord> {
+  const res = await fetch(`/api/client/disclosures/${encodeURIComponent(id)}/upload-signed`, {
+    method: 'POST',
+    headers: MUTATION_HEADERS,
+    credentials: 'same-origin',
+    body: JSON.stringify({ signedDocument }),
+  });
+  return readJson(res);
+}
+
+// --- Admin Disclosures, Notification Email & Calendar Link ---
+
+export async function sendAdminDisclosureForm(
+  bookingId: string,
+  payload: {
+    title: string;
+    instructions: string;
+    useStudioConsentPdf?: boolean;
+    requiresBeforeSession?: boolean;
+    fileUrl?: string;
+    fileName?: string;
+  }
+): Promise<import('../types/studio.ts').DisclosureFormRecord> {
+  const res = await fetch(`/api/admin/bookings/${encodeURIComponent(bookingId)}/disclosures`, {
+    method: 'POST',
+    headers: MUTATION_HEADERS,
+    credentials: 'same-origin',
+    body: JSON.stringify(payload),
+  });
+  return readJson(res);
+}
+
+export async function uploadAdminSignedDisclosure(
+  id: string,
+  signedDocument: { name: string; mimeType: string; base64Data: string }
+): Promise<import('../types/studio.ts').DisclosureFormRecord> {
+  const res = await fetch(`/api/admin/disclosures/${encodeURIComponent(id)}/upload-signed`, {
+    method: 'POST',
+    headers: MUTATION_HEADERS,
+    credentials: 'same-origin',
+    body: JSON.stringify({ signedDocument }),
+  });
+  return readJson(res);
+}
+
+export async function deleteAdminDisclosureForm(id: string): Promise<void> {
+  const res = await fetch(`/api/admin/disclosures/${encodeURIComponent(id)}`, {
+    method: 'DELETE',
+    headers: MUTATION_HEADERS,
+    credentials: 'same-origin',
+  });
+  await readJson(res);
+}
+
+export async function linkGoogleCalendarEvent(
+  bookingId: string,
+  googleCalendarEventId: string
+): Promise<AdminBookingView> {
+  const res = await fetch(`/api/admin/bookings/${encodeURIComponent(bookingId)}/calendar-event`, {
+    method: 'POST',
+    headers: MUTATION_HEADERS,
+    credentials: 'same-origin',
+    body: JSON.stringify({ googleCalendarEventId }),
+  });
+  return readJson<AdminBookingView>(res);
+}
+
+export async function fetchAdminNotificationSettings(): Promise<{
+  adminNotificationEmail: string;
+  emailRelayConfigured: boolean;
+  relayProvider: 'webhook' | 'resend' | 'in_app_only';
+}> {
+  const res = await fetch('/api/admin/settings/notifications', { credentials: 'same-origin' });
+  return readJson(res);
+}
+
+export async function saveAdminNotificationEmail(
+  adminNotificationEmail: string
+): Promise<{ adminNotificationEmail: string; emailRelayConfigured: boolean }> {
+  const res = await fetch('/api/admin/settings/notification-email', {
+    method: 'PUT',
+    headers: MUTATION_HEADERS,
+    credentials: 'same-origin',
+    body: JSON.stringify({ adminNotificationEmail }),
+  });
+  return readJson(res);
+}
+

@@ -1,9 +1,15 @@
+import { ExternalLink, MapPin } from 'lucide-react';
 import { BUSINESS_CONFIG } from '../config/business.ts';
+import { useCms } from '../context/CmsContext.tsx';
 import { Link } from '../lib/router.tsx';
 import { MonogramIcon } from './MonogramIcon.tsx';
 
-export function SiteFooter() {
+export function SiteFooter({ mapsUrl }: { mapsUrl?: string }) {
+  const { cms } = useCms();
   const year = new Date().getFullYear();
+  const targetMapUrl = mapsUrl || BUSINESS_CONFIG.address.googleMapsSearchUrl;
+  const embedMapUrl =
+    'https://maps.google.com/maps?q=22+Century+Boulevard,+Riversands,+Midrand,+2191,+South+Africa&t=&z=14&ie=UTF8&iwloc=&output=embed';
 
   return (
     <footer className="border-t border-[#D4A857]/20 bg-[#051024] text-[#C7B897]">
@@ -12,7 +18,7 @@ export function SiteFooter() {
           {/* Studio Identity */}
           <div className="md:col-span-5">
             <Link to="/" className="inline-flex items-center gap-2.5">
-              <MonogramIcon className="h-7 w-7" />
+              <MonogramIcon className="h-8 w-8" />
               <span className="font-display text-base font-semibold tracking-[0.14em] text-[#EED084]">
                 {BUSINESS_CONFIG.legalName}
               </span>
@@ -24,18 +30,25 @@ export function SiteFooter() {
               {BUSINESS_CONFIG.address.full}
             </p>
             <p className="mt-2 text-xs text-[#C7B897]/80">
-              By appointment only · Deposit: {BUSINESS_CONFIG.bookingPolicy.depositLabel} · Ages {BUSINESS_CONFIG.bookingPolicy.minimumAge}+
+              By appointment only · Deposit: {cms.studioSettings.depositPercent}% of quoted amount · Ages {BUSINESS_CONFIG.bookingPolicy.minimumAge}+
             </p>
+            {cms.studioSettings.businessRegNumber && (
+              <p className="mt-1 font-mono text-[11px] text-[#C7B897]/75">
+                Reg No: {cms.studioSettings.businessRegNumber}
+              </p>
+            )}
           </div>
 
-          {/* Editorial Guides */}
+          {/* Editorial Guides (/styles removed) */}
           <div className="md:col-span-3">
             <h3 className="text-xs font-semibold uppercase tracking-[0.16em] text-[#EED084]">
               Studio &amp; Guides
             </h3>
             <ul className="mt-4 space-y-2.5 text-sm">
               <li><Link to="/about" className="hover:text-[#F6EFE0]">About RainSmiles</Link></li>
-              <li><Link to="/styles" className="hover:text-[#F6EFE0]">Styles &amp; Specialties</Link></li>
+              <li><a href="/#portfolio" className="hover:text-[#F6EFE0]">Portfolio &amp; Works</a></li>
+              <li><Link to="/track" className="hover:text-[#F6EFE0]">Track Quote / Booking</Link></li>
+              <li><Link to="/account" className="hover:text-[#F6EFE0]">Client Account</Link></li>
               <li><Link to="/aftercare" className="hover:text-[#F6EFE0]">Aftercare Guide</Link></li>
               <li><Link to="/healing-timeline" className="hover:text-[#F6EFE0]">Healing Timeline</Link></li>
               <li><Link to="/faq" className="hover:text-[#F6EFE0]">FAQ</Link></li>
@@ -71,7 +84,42 @@ export function SiteFooter() {
           </div>
         </div>
 
-        <div className="gold-rule mt-12 h-px w-full" />
+        {/* Clickable Google Map Location Block */}
+        <div className="mt-10 overflow-hidden border border-[#D4A857]/25 bg-[#0B1F3D]/60">
+          <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#D4A857]/15 px-4 py-2.5 text-xs">
+            <span className="inline-flex items-center gap-2 text-[#F6EFE0]">
+              <MapPin className="h-3.5 w-3.5 text-[#D4A857]" aria-hidden="true" />
+              {BUSINESS_CONFIG.address.full}
+            </span>
+            <a
+              href={targetMapUrl}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="inline-flex items-center gap-1.5 font-semibold text-[#EED084] hover:text-[#F6EFE0] whitespace-nowrap"
+            >
+              Open RainSmiles Ink on Google Maps
+              <ExternalLink className="h-3.5 w-3.5" aria-hidden="true" />
+            </a>
+          </div>
+          <a
+            href={targetMapUrl}
+            target="_blank"
+            rel="noopener noreferrer"
+            aria-label="Open RainSmiles Ink (Pty) Ltd location on Google Maps"
+            className="group relative block h-48 w-full overflow-hidden"
+          >
+            <iframe
+              title="RainSmiles Ink Studio Location Map"
+              src={embedMapUrl}
+              loading="lazy"
+              referrerPolicy="no-referrer-when-downgrade"
+              className="pointer-events-none h-full w-full border-0 opacity-85 grayscale-[25%] contrast-[1.05] transition-opacity group-hover:opacity-100"
+            />
+            <div className="absolute inset-0 bg-gradient-to-t from-[#06142B]/50 via-transparent to-transparent" />
+          </a>
+        </div>
+
+        <div className="gold-rule mt-10 h-px w-full" />
 
         <div className="mt-6 flex flex-col items-start justify-between gap-3 text-xs text-[#C7B897]/80 sm:flex-row sm:items-center">
           <p>© {year} {BUSINESS_CONFIG.legalName}. All rights reserved.</p>

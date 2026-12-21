@@ -36,7 +36,7 @@ export const BUSINESS_CONFIG = {
     email: 'bookings@rainsmilesink.co.za',
     privacyEmail: 'privacy@rainsmilesink.co.za',
     informationOfficer: 'RainSmiles Ink Information Officer',
-    phoneDisplay: 'Available via Google Business Profile & booking confirmation',
+    phoneDisplay: 'Available via Google Business Profile, WhatsApp & booking confirmation',
   },
   specialties: [
     'Story-driven tattoos',
@@ -49,10 +49,12 @@ export const BUSINESS_CONFIG = {
     { name: 'YouTube', handle: 'RainSmiles Ink', url: 'https://www.youtube.com/' },
   ],
   bookingPolicy: {
-    depositZar: 800,
-    depositLabel: 'R800 / 50% deposit',
-    depositRule: 'A R800 deposit (or 50% of quoted session rate, whichever is higher for full-day pieces) reserves your studio slot once EFT proof of payment is verified.',
-    verificationWindow: 'Usually verified within 2–12 business hours after proof of payment is submitted.',
+    depositPercent: 50,
+    depositLabel: '50% of quoted amount',
+    depositRule:
+      'No payment is required when submitting your initial request. Once the artist reviews your references and issues a custom quotation, a 50% manual EFT deposit secures your studio slot after proof of payment is verified. The remaining 50% balance is payable after your session (EFT or cash).',
+    verificationWindow:
+      'Usually verified within 2–12 business hours after proof of payment is uploaded.',
     rescheduleNoticeHours: 72,
     minimumAge: 18,
     allowedMimeTypes: ['application/pdf', 'image/jpeg', 'image/png'] as const,
@@ -81,6 +83,7 @@ export const BUSINESS_CONFIG = {
       name: 'RainSmiles',
       role: 'Founder & Lead Tattoo Artist',
       specialtyLabel: 'RainSmiles (Story-Driven & Custom Fine-Line)',
+      active: true,
     },
   ],
   certifications: [
@@ -194,32 +197,28 @@ export const BUSINESS_CONFIG = {
     {
       id: 'story-driven',
       name: 'Story-Driven Custom',
-      sessionEstimate: '3 – 6 hours',
-      depositZar: 800,
+      sessionEstimate: 'Quoted per design',
       summary: 'Deeply personal compositions translated from life milestones, grief, family names, heritage symbols, or lyrics into original artwork.',
       bestFor: 'Memorial pieces, tribute sleeves, symbolic turning-point tattoos',
     },
     {
       id: 'fine-line-florals',
       name: 'Fine-Line Botanical & Florals',
-      sessionEstimate: '2 – 4 hours',
-      depositZar: 800,
+      sessionEstimate: 'Quoted per design',
       summary: 'Delicate botanical linework, soft whip-shading, and airy petal detail designed to complement the natural flow of arms, ribs, or collarbone.',
       bestFor: 'Peonies, proteas, birth flowers, delicate stem compositions',
     },
     {
       id: 'mandala-geometry',
       name: 'Mandala & Sacred Geometry',
-      sessionEstimate: '3 – 5 hours',
-      depositZar: 800,
+      sessionEstimate: 'Quoted per design',
       summary: 'Balanced geometric forms, dotwork gradients, and architectural needle lines calibrated carefully to muscle contours.',
       bestFor: 'Forearm medallions, sternum symmetry, structural linework',
     },
     {
       id: 'ornamental-blackwork',
       name: 'Ornamental Blackwork',
-      sessionEstimate: '4 – 7 hours',
-      depositZar: 1200,
+      sessionEstimate: 'Quoted per design',
       summary: 'Rich contrast filigree, lotus structures, and flowing ornamental shading built for bold visual longevity across varied skin tones.',
       bestFor: 'Upper back centerpieces, spine flows, shoulder caps',
     },
@@ -227,15 +226,15 @@ export const BUSINESS_CONFIG = {
   faqItems: [
     {
       category: 'Booking & Deposits',
-      question: 'How does manual EFT booking confirmation work?',
+      question: 'How does the quotation and manual EFT booking flow work?',
       answer:
-        'Select your preferred style, artist, and available date in the Book Session overlay. The studio reserves your slot temporarily and generates a unique EFT reference code (RSI-XXXXXX). After completing your transfer via your South African banking app, upload your proof of payment (PDF, JPG, or PNG up to 5 MB). Your appointment moves to Pending Verification and is confirmed manually once funds reflect or the proof is verified — typically within 2 to 12 business hours.',
+        'Start by submitting a booking request with your preferred date, time, placement, notes, and optional reference photo — no payment is uploaded yet. The studio generates a tracking reference (Tattoo-XXXXXX), reviews your request, and issues a custom quotation. Once you accept the quote on your tracking link (or confirm via WhatsApp), our banking details and 50% deposit amount unlock so you can pay via manual EFT and upload your proof of payment. Once verified (typically within 2 to 12 business hours), your slot is confirmed.',
     },
     {
       category: 'Booking & Deposits',
-      question: 'How much is the deposit and is it deducted from the final price?',
+      question: 'How much is the deposit and when do I pay the remaining balance?',
       answer:
-        'The standard booking deposit is R800 (or 50% of the quoted session fee for larger custom or full-day sessions). Yes, your verified deposit is deducted in full from your final session balance on the day of your appointment.',
+        'Every booking requires a deposit strictly equal to 50% of the artist’s quoted amount, paid via manual EFT after you accept your quotation. The remaining 50% balance is settled after your in-person session via EFT or cash.',
     },
     {
       category: 'Booking & Deposits',

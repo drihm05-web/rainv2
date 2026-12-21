@@ -1,12 +1,26 @@
-import { useEffect, useMemo, useState, type ChangeEvent, type FormEvent } from 'react';
-import { Calendar, Check, Copy, Upload, X } from 'lucide-react';
+import { useEffect, useState, type ChangeEvent, type FormEvent } from 'react';
+import {
+  Calendar,
+  Check,
+  Copy,
+  FileDown,
+  MessageCircle,
+  Search,
+  Upload,
+  UserCheck,
+  X,
+} from 'lucide-react';
 import { BUSINESS_CONFIG } from '../config/business.ts';
+import { useCms } from '../context/CmsContext.tsx';
+import { useClientAuth } from '../context/ClientAuthContext.tsx';
+import { Link } from '../lib/router.tsx';
 import {
   fetchAvailableSlots,
-  submitManualEftBooking,
-  type SubmitBookingResponse,
+  submitBookingRequest,
+  type SubmitBookingRequestResponse,
 } from '../services/bookingApi.ts';
 import type { AvailableSlotsResponse } from '../types/studio.ts';
+import { buildClientWhatsAppHref } from './WhatsAppButton.tsx';
 
 interface BookingModalProps {
   open: boolean;
@@ -15,13 +29,13 @@ interface BookingModalProps {
 
 function generateLocalReference(): string {
   const num = Math.floor(100000 + Math.random() * 900000);
-  return `RSI-${num}`;
+  return `Tattoo-${num}`;
 }
 
 function getDefaultDate(): string {
   const d = new Date();
   d.setDate(d.getDate() + 2);
-  if (d.getDay() === 0) d.setDate(d.getDate() + 1); // Skip Sunday
+  if (d.getDay() === 0) d.setDate(d.getDate() + 1);
   return d.toISOString().split('T')[0] || '';
 }
 
@@ -37,9 +51,31 @@ function fileToBase64(file: File): Promise<string> {
 const ALLOWED_TYPES = BUSINESS_CONFIG.bookingPolicy.allowedMimeTypes as readonly string[];
 
 export function BookingModal({ open, onClose }: BookingModalProps) {
+  const { cms } = useCms();
+  const { client, loading: authLoading, register, login } = useClientAuth();
+
+  const [mode, setMode] = useState<'request' | 'track'>('request');
+  const [authMode, setAuthMode] = useState<'register' | 'login'>('register');
   const [step, setStep] = useState<1 | 2>(1);
   const [reference, setReference] = useState<string>(() => generateLocalReference());
-  const [artistId, setArtistId] = useState<string>(BUSINESS_CONFIG.artists[0].id);
+
+  // Inline client account form state (shown when not signed in)
+  const [firstName, setFirstName] = useState('');
+  const [lastName, setLastName] = useState('');
+  const [phone, setPhone] = useState('');
+  const [authEmail, setAuthEmail] = useState('');
+  const [dateOfBirth, setDateOfBirth] = useState('');
+  const [password, setPassword] = useState('');
+  const [authBusy, setAuthBusy] = useState(false);
+
+  const activeArtists =
+    cms.scheduling.artists.filter((a) => a.active).length > 0
+      ? cms.scheduling.artists.filter((a) => a.active)
+      : BUSINESS_CONFIG.artists;
+
+  const [artistId, setArtistId] = useState<string>(
+    activeArtists[0]?.id || BUSINESS_CONFIG.artists[0].id
+  );
   const [styleId, setStyleId] = useState<string>(BUSINESS_CONFIG.tattooStyles[0].id);
   const [slotDate, setSlotDate] = useState<string>(() => getDefaultDate());
   const [slotTime, setSlotTime] = useState<string>('');
@@ -51,21 +87,25 @@ export function BookingModal({ open, onClose }: BookingModalProps) {
   const [clientPhone, setClientPhone] = useState('');
   const [placement, setPlacement] = useState('');
   const [storyNotes, setStoryNotes] = useState('');
-
-  const [popFile, setPopFile] = useState<File | null>(null);
   const [refFile, setRefFile] = useState<File | null>(null);
+
   const [copied, setCopied] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [confirmation, setConfirmation] = useState<SubmitBookingResponse | null>(null);
+  const [confirmation, setConfirmation] = useState<SubmitBookingRequestResponse | null>(null);
+  const [trackRefInput, setTrackRefInput] = useState('');
 
-  const selectedStyle = useMemo(
-    () => BUSINESS_CONFIG.tattooStyles.find((s) => s.id === styleId) ?? BUSINESS_CONFIG.tattooStyles[0],
-    [styleId]
-  );
+  // Auto-fill booking contact details from signed-in client account
+  useEffect(() => {
+    if (client) {
+      setClientName(`${client.firstName} ${client.lastName}`.trim());
+      setClientEmail(client.email);
+      setClientPhone(client.phone);
+    }
+  }, [client]);
 
   useEffect(() => {
-    if (!open) return;
+    if (!open || mode !== 'request' || !client) return;
     let active = true;
     setSlotsLoading(true);
     fetchAvailableSlots(slotDate, artistId)
@@ -87,7 +127,7 @@ export function BookingModal({ open, onClose }: BookingModalProps) {
     return () => {
       active = false;
     };
-  }, [open, slotDate, artistId]);
+  }, [open, mode, slotDate, artistId, client]);
 
   useEffect(() => {
     if (!open) return;
@@ -110,19 +150,6 @@ export function BookingModal({ open, onClose }: BookingModalProps) {
     return null;
   };
 
-  const handlePopChange = (e: ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0] || null;
-    if (!file) return;
-    const msg = validateFile(file);
-    if (msg) {
-      setError(msg);
-      e.target.value = '';
-      return;
-    }
-    setError(null);
-    setPopFile(file);
-  };
-
   const handleRefChange = (e: ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0] || null;
     if (!file) return;
@@ -136,13 +163,38 @@ export function BookingModal({ open, onClose }: BookingModalProps) {
     setRefFile(file);
   };
 
-  const copyReference = async () => {
+  const copyReference = async (text: string) => {
     try {
-      await navigator.clipboard.writeText(reference);
+      await navigator.clipboard.writeText(text);
       setCopied(true);
       window.setTimeout(() => setCopied(false), 1800);
     } catch {
-      // ignore clipboard errors
+      // ignore
+    }
+  };
+
+  const handleClientAuth = async (e: FormEvent) => {
+    e.preventDefault();
+    setError(null);
+    setAuthBusy(true);
+    try {
+      if (authMode === 'register') {
+        await register({
+          firstName,
+          lastName,
+          phone,
+          email: authEmail,
+          dateOfBirth,
+          password,
+        });
+      } else {
+        await login(authEmail, password);
+      }
+      setPassword('');
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Authentication failed.');
+    } finally {
+      setAuthBusy(false);
     }
   };
 
@@ -150,19 +202,13 @@ export function BookingModal({ open, onClose }: BookingModalProps) {
     e.preventDefault();
     setError(null);
     if (!slotTime) {
-      setError('Please select an available time slot.');
-      return;
-    }
-    if (!popFile) {
-      setError('Please upload your EFT proof of payment (PDF, JPG, or PNG).');
+      setError('Please select an available preferred time slot.');
       return;
     }
     setSubmitting(true);
     try {
-      const popBase64 = await fileToBase64(popFile);
       const refBase64 = refFile ? await fileToBase64(refFile) : null;
-
-      const result = await submitManualEftBooking({
+      const result = await submitBookingRequest({
         reference,
         artistId,
         styleId,
@@ -173,11 +219,6 @@ export function BookingModal({ open, onClose }: BookingModalProps) {
         clientPhone,
         placement,
         storyNotes,
-        proofOfPayment: {
-          name: popFile.name,
-          mimeType: popFile.type,
-          base64Data: popBase64,
-        },
         referencePhoto:
           refFile && refBase64
             ? {
@@ -187,10 +228,9 @@ export function BookingModal({ open, onClose }: BookingModalProps) {
               }
             : null,
       });
-
       setConfirmation(result);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Unable to submit booking.');
+      setError(err instanceof Error ? err.message : 'Unable to submit booking request.');
     } finally {
       setSubmitting(false);
     }
@@ -200,27 +240,32 @@ export function BookingModal({ open, onClose }: BookingModalProps) {
     setConfirmation(null);
     setStep(1);
     setReference(generateLocalReference());
-    setPopFile(null);
     setRefFile(null);
+    setPlacement('');
+    setStoryNotes('');
     setError(null);
   };
 
-  // Bottom-right floating overlay on desktop; comfortable bottom sheet on mobile. Zero AdSense inside.
+  const waHref = confirmation
+    ? buildClientWhatsAppHref(
+        cms.studioSettings.whatsappNumber,
+        `Hi RainSmiles Ink! I just submitted booking request ${confirmation.reference} for ${confirmation.slotDate} at ${confirmation.slotTime} (${placement}). Looking forward to your quote!`
+      )
+    : null;
+
   return (
     <div
       role="dialog"
       aria-modal="false"
-      aria-label="Manual EFT Booking Overlay"
+      aria-label="Request Tattoo Quote & Booking"
       data-native-cursor="true"
-      className="fixed bottom-4 right-4 z-50 flex max-h-[88vh] w-[calc(100vw-2rem)] max-w-[400px] flex-col overflow-hidden border border-[#D4A857]/45 bg-[#0B1F3D]/98 text-[#F6EFE0] shadow-[0_24px_60px_rgba(0,0,0,0.7)] backdrop-blur-md sm:bottom-6 sm:right-6"
+      className="fixed bottom-4 right-4 z-50 flex max-h-[88vh] w-[calc(100vw-2rem)] max-w-[420px] flex-col overflow-hidden border border-[#D4A857]/45 bg-[#0B1F3D]/98 text-[#F6EFE0] shadow-[0_24px_60px_rgba(0,0,0,0.7)] backdrop-blur-md sm:bottom-6 sm:right-6"
     >
       {/* Header */}
-      <div className="flex items-center justify-between border-b border-[#D4A857]/25 px-5 py-3.5">
-        <div>
-          <p className="font-display text-xs font-semibold tracking-[0.14em] text-[#EED084]">
-            SECURE AN APPOINTMENT — MANUAL EFT
-          </p>
-        </div>
+      <div className="flex items-center justify-between border-b border-[#D4A857]/25 px-5 py-3">
+        <p className="font-display text-xs font-semibold tracking-[0.14em] text-[#EED084]">
+          REQUEST QUOTE &amp; BOOK SESSION
+        </p>
         <button
           type="button"
           onClick={onClose}
@@ -231,62 +276,323 @@ export function BookingModal({ open, onClose }: BookingModalProps) {
         </button>
       </div>
 
-      {/* Scrollable body */}
+      {/* Mode Switcher */}
+      <div className="grid grid-cols-2 border-b border-[#D4A857]/20 bg-[#06142B]/60 text-[11px] font-semibold">
+        <button
+          type="button"
+          onClick={() => {
+            setMode('request');
+            setError(null);
+          }}
+          className={`py-2 transition-colors ${
+            mode === 'request'
+              ? 'border-b-2 border-[#D4A857] text-[#EED084]'
+              : 'text-[#C7B897] hover:text-[#F6EFE0]'
+          }`}
+        >
+          New Request
+        </button>
+        <button
+          type="button"
+          onClick={() => {
+            setMode('track');
+            setError(null);
+          }}
+          className={`py-2 transition-colors ${
+            mode === 'track'
+              ? 'border-b-2 border-[#D4A857] text-[#EED084]'
+              : 'text-[#C7B897] hover:text-[#F6EFE0]'
+          }`}
+        >
+          Track Quote / Account
+        </button>
+      </div>
+
+      {/* Body */}
       <div className="overflow-y-auto px-5 py-4">
-        {confirmation ? (
-          <div className="space-y-4 py-3 text-center">
+        {mode === 'track' ? (
+          <div className="space-y-4">
+            <p className="text-xs leading-relaxed text-[#C7B897]">
+              Sign in to your account to view every <span className="font-mono text-[#EED084]">Tattoo-XXXXXX</span> reference, disclosure forms, and payment history — or look up a single reference directly.
+            </p>
+            <Link
+              to="/account"
+              onClick={onClose}
+              className="inline-flex w-full items-center justify-center gap-2 rounded-sm bg-[#D4A857] px-4 py-2.5 text-xs font-semibold tracking-[0.08em] text-[#06142B] hover:bg-[#EED084]"
+            >
+              <UserCheck className="h-3.5 w-3.5" aria-hidden="true" />
+              {client ? 'OPEN MY ACCOUNT' : 'SIGN IN TO MY ACCOUNT'}
+            </Link>
+            <div className="border-t border-[#D4A857]/15 pt-3">
+              <label htmlFor="bk-track-ref" className="block text-xs text-[#C7B897]">
+                Or Lookup by Reference
+              </label>
+              <input
+                id="bk-track-ref"
+                type="text"
+                value={trackRefInput}
+                onChange={(e) => setTrackRefInput(e.target.value)}
+                placeholder="e.g. Tattoo-482910"
+                className="mt-1 w-full rounded-sm border border-[#D4A857]/30 bg-[#06142B] px-3 py-2 font-mono text-sm text-[#F6EFE0]"
+              />
+              <Link
+                to={
+                  trackRefInput.trim()
+                    ? `/track?ref=${encodeURIComponent(trackRefInput.trim())}`
+                    : '/track'
+                }
+                onClick={onClose}
+                className="mt-2.5 inline-flex w-full items-center justify-center gap-2 rounded-sm border border-[#D4A857]/40 px-4 py-2 text-xs font-semibold tracking-[0.08em] text-[#EED084] hover:border-[#EED084]"
+              >
+                <Search className="h-3.5 w-3.5" aria-hidden="true" />
+                OPEN STATUS PAGE
+              </Link>
+            </div>
+          </div>
+        ) : authLoading ? (
+          <p className="py-10 text-center text-xs text-[#C7B897]">Checking your account…</p>
+        ) : !client ? (
+          /* Prompt account creation / sign in BEFORE booking so every reference stays tracked */
+          <form onSubmit={handleClientAuth} className="space-y-3">
+            <div className="border border-[#D4A857]/30 bg-[#06142B] p-3 text-xs leading-relaxed text-[#C7B897]">
+              <p className="font-semibold text-[#EED084]">
+                {authMode === 'register'
+                  ? 'Create a Client Account First'
+                  : 'Sign In to Your Client Account'}
+              </p>
+              <p className="mt-1">
+                Every <span className="font-mono text-[#EED084]">Tattoo-XXXXXX</span> reference, quotation, disclosure form, and EFT payment is saved safely inside your account so you never lose track of your session.
+              </p>
+            </div>
+
+            <div className="grid grid-cols-2 gap-1 border border-[#D4A857]/25 bg-[#06142B] p-1 text-[11px]">
+              <button
+                type="button"
+                onClick={() => {
+                  setAuthMode('register');
+                  setError(null);
+                }}
+                className={`rounded-sm py-1.5 font-medium ${
+                  authMode === 'register'
+                    ? 'bg-[#D4A857] text-[#06142B]'
+                    : 'text-[#C7B897] hover:text-[#F6EFE0]'
+                }`}
+              >
+                Create Account
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setAuthMode('login');
+                  setError(null);
+                }}
+                className={`rounded-sm py-1.5 font-medium ${
+                  authMode === 'login'
+                    ? 'bg-[#D4A857] text-[#06142B]'
+                    : 'text-[#C7B897] hover:text-[#F6EFE0]'
+                }`}
+              >
+                Existing Client
+              </button>
+            </div>
+
+            {error && (
+              <div
+                role="alert"
+                className="border border-[#F43F5E]/40 bg-[#F43F5E]/10 px-3 py-2 text-xs text-[#F6EFE0]"
+              >
+                {error}
+              </div>
+            )}
+
+            {authMode === 'register' && (
+              <>
+                <div className="grid grid-cols-2 gap-2">
+                  <div>
+                    <label htmlFor="bk-fname" className="block text-[11px] text-[#C7B897]">
+                      First Name *
+                    </label>
+                    <input
+                      id="bk-fname"
+                      type="text"
+                      required
+                      value={firstName}
+                      onChange={(e) => setFirstName(e.target.value)}
+                      className="mt-1 w-full rounded-sm border border-[#D4A857]/30 bg-[#06142B] px-2.5 py-1.5 text-xs text-[#F6EFE0]"
+                    />
+                  </div>
+                  <div>
+                    <label htmlFor="bk-lname" className="block text-[11px] text-[#C7B897]">
+                      Last Name *
+                    </label>
+                    <input
+                      id="bk-lname"
+                      type="text"
+                      required
+                      value={lastName}
+                      onChange={(e) => setLastName(e.target.value)}
+                      className="mt-1 w-full rounded-sm border border-[#D4A857]/30 bg-[#06142B] px-2.5 py-1.5 text-xs text-[#F6EFE0]"
+                    />
+                  </div>
+                </div>
+                <div className="grid grid-cols-2 gap-2">
+                  <div>
+                    <label htmlFor="bk-auth-phone" className="block text-[11px] text-[#C7B897]">
+                      Phone / WhatsApp *
+                    </label>
+                    <input
+                      id="bk-auth-phone"
+                      type="tel"
+                      required
+                      value={phone}
+                      onChange={(e) => setPhone(e.target.value)}
+                      placeholder="+27…"
+                      className="mt-1 w-full rounded-sm border border-[#D4A857]/30 bg-[#06142B] px-2.5 py-1.5 text-xs text-[#F6EFE0]"
+                    />
+                  </div>
+                  <div>
+                    <label htmlFor="bk-dob" className="block text-[11px] text-[#C7B897]">
+                      Date of Birth (18+) *
+                    </label>
+                    <input
+                      id="bk-dob"
+                      type="date"
+                      required
+                      value={dateOfBirth}
+                      onChange={(e) => setDateOfBirth(e.target.value)}
+                      className="mt-1 w-full rounded-sm border border-[#D4A857]/30 bg-[#06142B] px-2.5 py-1.5 font-mono text-xs text-[#F6EFE0]"
+                    />
+                  </div>
+                </div>
+              </>
+            )}
+
+            <div>
+              <label htmlFor="bk-auth-email" className="block text-[11px] text-[#C7B897]">
+                Email Address *
+              </label>
+              <input
+                id="bk-auth-email"
+                type="email"
+                required
+                value={authEmail}
+                onChange={(e) => setAuthEmail(e.target.value)}
+                className="mt-1 w-full rounded-sm border border-[#D4A857]/30 bg-[#06142B] px-2.5 py-1.5 text-xs text-[#F6EFE0]"
+              />
+            </div>
+
+            <div>
+              <label htmlFor="bk-auth-pw" className="block text-[11px] text-[#C7B897]">
+                Password {authMode === 'register' ? '(min 8 characters) *' : '*'}
+              </label>
+              <input
+                id="bk-auth-pw"
+                type="password"
+                required
+                minLength={authMode === 'register' ? 8 : 1}
+                value={password}
+                onChange={(e) => setPassword(e.target.value)}
+                className="mt-1 w-full rounded-sm border border-[#D4A857]/30 bg-[#06142B] px-2.5 py-1.5 text-xs text-[#F6EFE0]"
+              />
+            </div>
+
+            <button
+              type="submit"
+              disabled={authBusy}
+              className="w-full rounded-sm bg-[#D4A857] px-4 py-2.5 text-xs font-semibold tracking-[0.08em] text-[#06142B] hover:bg-[#EED084] disabled:opacity-60"
+            >
+              {authBusy
+                ? 'PLEASE WAIT…'
+                : authMode === 'register'
+                  ? 'CREATE ACCOUNT & CONTINUE'
+                  : 'SIGN IN & CONTINUE'}
+            </button>
+          </form>
+        ) : confirmation ? (
+          <div className="space-y-4 py-2 text-center">
             <div className="mx-auto flex h-11 w-11 items-center justify-center rounded-full border border-[#10B981]/40 bg-[#10B981]/15 text-[#10B981]">
               <Check className="h-5 w-5" />
             </div>
             <div>
               <h3 className="font-display text-lg font-semibold text-[#F6EFE0]">
-                Submission Received
+                Saved to Your Account
               </h3>
               <p className="mt-1 text-xs text-[#C7B897]">
-                Status: <span className="font-medium text-[#F59E0B]">Pending Verification</span>
+                Status: <span className="font-medium text-[#F59E0B]">Awaiting Quotation</span>
               </p>
             </div>
             <div className="border border-[#D4A857]/30 bg-[#06142B] p-3 text-left text-xs">
-              <div className="flex justify-between py-1">
-                <span className="text-[#C7B897]">EFT Reference</span>
-                <span className="font-mono font-medium text-[#EED084]">{confirmation.reference}</span>
+              <div className="flex items-center justify-between py-1">
+                <span className="text-[#C7B897]">Tracking Ref</span>
+                <div className="flex items-center gap-2">
+                  <span className="font-mono font-semibold text-[#EED084]">
+                    {confirmation.reference}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => copyReference(confirmation.reference)}
+                    aria-label="Copy reference"
+                    className="text-[#C7B897] hover:text-[#EED084]"
+                  >
+                    {copied ? <Check className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />}
+                  </button>
+                </div>
               </div>
               <div className="flex justify-between py-1">
-                <span className="text-[#C7B897]">Slot Reserved</span>
+                <span className="text-[#C7B897]">Preferred Slot</span>
                 <span className="font-mono text-[#F6EFE0]">
                   {confirmation.slotDate} · {confirmation.slotTime}
                 </span>
               </div>
               <div className="flex justify-between py-1">
-                <span className="text-[#C7B897]">Deposit Amount</span>
-                <span className="font-mono tabular-nums text-[#F6EFE0]">R{confirmation.depositZar}.00</span>
+                <span className="text-[#C7B897]">Deposit Rule</span>
+                <span className="text-[#F6EFE0]">
+                  {confirmation.depositPercent}% after quote accepted
+                </span>
               </div>
             </div>
             <p className="text-xs leading-relaxed text-[#C7B897]">
-              {confirmation.verificationWindow}
+              No payment is due yet. You will review your quote, accept or decline, view disclosure forms, and pay both deposit &amp; final balance under this same reference inside your account.
             </p>
-            <div className="flex gap-2.5">
+            <div className="space-y-2">
+              <Link
+                to="/account"
+                onClick={onClose}
+                className="block w-full rounded-sm bg-[#D4A857] px-3 py-2.5 text-xs font-semibold text-[#06142B] hover:bg-[#EED084]"
+              >
+                GO TO MY ACCOUNT
+              </Link>
+              {waHref && (
+                <a
+                  href={waHref}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex w-full items-center justify-center gap-2 rounded-sm border border-[#10B981]/50 bg-[#10B981]/10 px-3 py-2 text-xs font-semibold text-[#10B981] hover:bg-[#10B981]/20"
+                >
+                  <MessageCircle className="h-3.5 w-3.5" aria-hidden="true" />
+                  Continue on WhatsApp
+                </a>
+              )}
               <button
                 type="button"
                 onClick={resetForm}
-                className="flex-1 rounded-sm border border-[#D4A857]/40 px-3 py-2 text-xs font-medium text-[#F6EFE0] hover:border-[#EED084]"
+                className="w-full rounded-sm border border-[#D4A857]/30 px-3 py-2 text-xs text-[#C7B897] hover:text-[#F6EFE0]"
               >
-                New Booking
-              </button>
-              <button
-                type="button"
-                onClick={onClose}
-                className="flex-1 rounded-sm bg-[#D4A857] px-3 py-2 text-xs font-semibold text-[#06142B] hover:bg-[#EED084]"
-              >
-                Done
+                Submit Another Request
               </button>
             </div>
           </div>
         ) : (
           <form onSubmit={handleSubmit} className="space-y-3.5">
-            <p className="font-mono text-[11px] uppercase tracking-[0.12em] text-[#C7B897]">
-              Step {step} of 2: {step === 1 ? 'Reserve Slot & Style' : 'Client Details & Proof of Payment'}
-            </p>
+            <div className="flex items-center justify-between text-[11px]">
+              <p className="font-mono uppercase tracking-[0.12em] text-[#C7B897]">
+                Step {step} of 2: {step === 1 ? 'Preferred Slot' : 'Concept & Reference'}
+              </p>
+              <span className="inline-flex items-center gap-1 text-[#10B981]">
+                <UserCheck className="h-3 w-3" aria-hidden="true" />
+                {client.firstName}
+              </span>
+            </div>
 
             {error && (
               <div
@@ -309,7 +615,7 @@ export function BookingModal({ open, onClose }: BookingModalProps) {
                     onChange={(e) => setArtistId(e.target.value)}
                     className="mt-1 w-full rounded-sm border border-[#D4A857]/30 bg-[#06142B] px-3 py-2 text-sm text-[#F6EFE0]"
                   >
-                    {BUSINESS_CONFIG.artists.map((a) => (
+                    {activeArtists.map((a) => (
                       <option key={a.id} value={a.id}>
                         {a.specialtyLabel}
                       </option>
@@ -319,7 +625,7 @@ export function BookingModal({ open, onClose }: BookingModalProps) {
 
                 <div>
                   <label htmlFor="bk-style" className="block text-xs text-[#C7B897]">
-                    Select Tattoo Style
+                    Design Direction (Custom Quoted)
                   </label>
                   <select
                     id="bk-style"
@@ -329,14 +635,17 @@ export function BookingModal({ open, onClose }: BookingModalProps) {
                   >
                     {BUSINESS_CONFIG.tattooStyles.map((s) => (
                       <option key={s.id} value={s.id}>
-                        {s.name} (Deposit R{s.depositZar})
+                        {s.name}
                       </option>
                     ))}
                   </select>
                 </div>
 
                 <div>
-                  <label htmlFor="bk-date" className="flex items-center gap-1.5 text-xs text-[#C7B897]">
+                  <label
+                    htmlFor="bk-date"
+                    className="flex items-center gap-1.5 text-xs text-[#C7B897]"
+                  >
                     <Calendar className="h-3.5 w-3.5 text-[#D4A857]" aria-hidden="true" />
                     Preferred Date
                   </label>
@@ -354,10 +663,21 @@ export function BookingModal({ open, onClose }: BookingModalProps) {
                 <div>
                   <span className="block text-xs text-[#C7B897]">Available Slots (SAST)</span>
                   {slotsLoading ? (
-                    <p className="mt-1.5 text-xs text-[#C7B897]">Checking server availability…</p>
+                    <p className="mt-1.5 text-xs text-[#C7B897]">Checking studio calendar…</p>
+                  ) : slotsData?.isClosedDay ? (
+                    <p className="mt-1.5 border border-[#F59E0B]/35 bg-[#F59E0B]/10 px-3 py-2 text-xs text-[#F59E0B]">
+                      Studio is closed on this date. Please select another day.
+                    </p>
                   ) : (
                     <div className="mt-1.5 grid grid-cols-2 gap-2">
-                      {(slotsData?.slots || BUSINESS_CONFIG.slotSchedule.map((time) => ({ time, available: true, reason: 'available' as const }))).map((slot) => (
+                      {(
+                        slotsData?.slots ||
+                        cms.scheduling.slotTimes.map((time) => ({
+                          time,
+                          available: true,
+                          reason: 'available' as const,
+                        }))
+                      ).map((slot) => (
                         <button
                           key={slot.time}
                           type="button"
@@ -367,8 +687,8 @@ export function BookingModal({ open, onClose }: BookingModalProps) {
                             !slot.available
                               ? 'cursor-not-allowed border-[#D4A857]/10 bg-[#06142B]/50 text-[#C7B897]/40 line-through'
                               : slotTime === slot.time
-                              ? 'border-[#EED084] bg-[#D4A857]/20 font-medium text-[#EED084]'
-                              : 'border-[#D4A857]/25 bg-[#06142B] text-[#F6EFE0] hover:border-[#D4A857]'
+                                ? 'border-[#EED084] bg-[#D4A857]/20 font-medium text-[#EED084]'
+                                : 'border-[#D4A857]/25 bg-[#06142B] text-[#F6EFE0] hover:border-[#D4A857]'
                           }`}
                         >
                           {slot.time}
@@ -378,32 +698,13 @@ export function BookingModal({ open, onClose }: BookingModalProps) {
                   )}
                 </div>
 
-                {/* Generated EFT Reference & Bank Details */}
-                <div className="border border-[#D4A857]/40 bg-[#06142B] p-3">
-                  <div className="flex items-center justify-between gap-2">
-                    <div>
-                      <p className="text-[11px] text-[#C7B897]">EFT Reference Code</p>
-                      <p className="font-mono text-base font-medium text-[#EED084]">{reference}</p>
-                    </div>
-                    <button
-                      type="button"
-                      onClick={copyReference}
-                      className="inline-flex items-center gap-1 border border-[#D4A857]/30 px-2 py-1 text-[11px] text-[#EED084] hover:border-[#EED084]"
-                    >
-                      {copied ? <Check className="h-3 w-3" /> : <Copy className="h-3 w-3" />}
-                      {copied ? 'Copied' : 'Copy'}
-                    </button>
-                  </div>
-                  <p className="mt-1.5 font-mono text-[11px] tabular-nums text-[#C7B897]">
-                    Required Deposit: R{selectedStyle.depositZar}.00
+                <div className="border border-[#D4A857]/30 bg-[#06142B] p-3 text-[11px] leading-relaxed text-[#C7B897]">
+                  <p className="font-mono text-[#EED084]">
+                    Tracking Ref: <span className="font-semibold">{reference}</span>
                   </p>
-                  <div className="mt-2.5 space-y-0.5 border-t border-[#D4A857]/15 pt-2 text-[11px] text-[#C7B897]">
-                    <p>Bank: <span className="text-[#F6EFE0]">{BUSINESS_CONFIG.eftDetails.bankName}</span></p>
-                    <p>Account Holder: <span className="text-[#F6EFE0]">{BUSINESS_CONFIG.eftDetails.accountHolder}</span></p>
-                    <p className="font-mono tabular-nums">
-                      Acc: <span className="text-[#F6EFE0]">{BUSINESS_CONFIG.eftDetails.accountNumber}</span> · Branch: <span className="text-[#F6EFE0]">{BUSINESS_CONFIG.eftDetails.branchCode}</span>
-                    </p>
-                  </div>
+                  <p className="mt-1">
+                    Linked to <strong className="text-[#F6EFE0]">{client.email}</strong>. No payment is required until you accept your quote.
+                  </p>
                 </div>
 
                 <button
@@ -418,103 +719,54 @@ export function BookingModal({ open, onClose }: BookingModalProps) {
                   }}
                   className="w-full rounded-sm bg-[#D4A857] px-4 py-2.5 text-xs font-semibold tracking-[0.08em] text-[#06142B] transition-colors hover:bg-[#EED084]"
                 >
-                  CONTINUE TO DETAILS &amp; PROOF
+                  CONTINUE TO DETAILS &amp; REFERENCE
                 </button>
               </>
             ) : (
               <>
-                <div className="grid grid-cols-1 gap-2.5">
-                  <div>
-                    <label htmlFor="bk-name" className="block text-xs text-[#C7B897]">Full Name *</label>
-                    <input
-                      id="bk-name"
-                      type="text"
-                      required
-                      value={clientName}
-                      onChange={(e) => setClientName(e.target.value)}
-                      placeholder="e.g. Kabelo Ndlovu"
-                      className="mt-1 w-full rounded-sm border border-[#D4A857]/30 bg-[#06142B] px-3 py-2 text-sm text-[#F6EFE0] placeholder:text-[#C7B897]/40"
-                    />
-                  </div>
-                  <div className="grid grid-cols-2 gap-2.5">
-                    <div>
-                      <label htmlFor="bk-email" className="block text-xs text-[#C7B897]">Email *</label>
-                      <input
-                        id="bk-email"
-                        type="email"
-                        required
-                        value={clientEmail}
-                        onChange={(e) => setClientEmail(e.target.value)}
-                        className="mt-1 w-full rounded-sm border border-[#D4A857]/30 bg-[#06142B] px-2.5 py-2 text-xs text-[#F6EFE0]"
-                      />
-                    </div>
-                    <div>
-                      <label htmlFor="bk-phone" className="block text-xs text-[#C7B897]">Phone *</label>
-                      <input
-                        id="bk-phone"
-                        type="tel"
-                        required
-                        value={clientPhone}
-                        onChange={(e) => setClientPhone(e.target.value)}
-                        placeholder="+27…"
-                        className="mt-1 w-full rounded-sm border border-[#D4A857]/30 bg-[#06142B] px-2.5 py-2 text-xs text-[#F6EFE0]"
-                      />
-                    </div>
-                  </div>
-                  <div>
-                    <label htmlFor="bk-placement" className="block text-xs text-[#C7B897]">Placement &amp; Size *</label>
-                    <input
-                      id="bk-placement"
-                      type="text"
-                      required
-                      value={placement}
-                      onChange={(e) => setPlacement(e.target.value)}
-                      placeholder="e.g. Outer left forearm, approx. 15cm"
-                      className="mt-1 w-full rounded-sm border border-[#D4A857]/30 bg-[#06142B] px-3 py-2 text-xs text-[#F6EFE0] placeholder:text-[#C7B897]/40"
-                    />
-                  </div>
-                  <div>
-                    <label htmlFor="bk-story" className="block text-xs text-[#C7B897]">Story / Concept Notes</label>
-                    <textarea
-                      id="bk-story"
-                      rows={2}
-                      value={storyNotes}
-                      onChange={(e) => setStoryNotes(e.target.value)}
-                      placeholder="Share the meaning or elements behind your piece…"
-                      className="mt-1 w-full rounded-sm border border-[#D4A857]/30 bg-[#06142B] px-3 py-2 text-xs text-[#F6EFE0] placeholder:text-[#C7B897]/40"
-                    />
-                  </div>
+                <div className="border border-[#D4A857]/20 bg-[#06142B] p-2.5 text-[11px] text-[#C7B897]">
+                  <strong className="text-[#F6EFE0]">{clientName}</strong> · {clientEmail} · {clientPhone}
                 </div>
 
-                {/* Required POP Upload */}
                 <div>
-                  <label
-                    htmlFor="bk-pop"
-                    className="flex cursor-pointer items-center justify-center gap-2 rounded-sm border border-dashed border-[#D4A857]/55 bg-[#06142B]/70 px-3 py-2.5 text-xs text-[#EED084] transition-colors hover:border-[#EED084]"
-                  >
-                    <Upload className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-                    <span className="truncate">
-                      {popFile ? `POP: ${popFile.name}` : 'Upload Proof of Payment (PDF / JPG / PNG) *'}
-                    </span>
+                  <label htmlFor="bk-placement" className="block text-xs text-[#C7B897]">
+                    Placement &amp; Approx. Size *
                   </label>
                   <input
-                    id="bk-pop"
-                    type="file"
-                    accept="application/pdf,image/jpeg,image/png"
-                    onChange={handlePopChange}
-                    className="sr-only"
+                    id="bk-placement"
+                    type="text"
+                    required
+                    value={placement}
+                    onChange={(e) => setPlacement(e.target.value)}
+                    placeholder="e.g. Outer left forearm, approx. 15cm"
+                    className="mt-1 w-full rounded-sm border border-[#D4A857]/30 bg-[#06142B] px-3 py-2 text-xs text-[#F6EFE0] placeholder:text-[#C7B897]/40"
                   />
                 </div>
 
-                {/* Optional Reference Photo Upload */}
+                <div>
+                  <label htmlFor="bk-story" className="block text-xs text-[#C7B897]">
+                    Story / Design Notes
+                  </label>
+                  <textarea
+                    id="bk-story"
+                    rows={3}
+                    value={storyNotes}
+                    onChange={(e) => setStoryNotes(e.target.value)}
+                    placeholder="Share the meaning, sizing, or elements behind your piece…"
+                    className="mt-1 w-full rounded-sm border border-[#D4A857]/30 bg-[#06142B] px-3 py-2 text-xs text-[#F6EFE0] placeholder:text-[#C7B897]/40"
+                  />
+                </div>
+
                 <div>
                   <label
                     htmlFor="bk-ref"
-                    className="flex cursor-pointer items-center justify-center gap-2 rounded-sm border border-dashed border-[#D4A857]/25 bg-[#06142B]/40 px-3 py-2 text-xs text-[#C7B897] transition-colors hover:border-[#D4A857]/60"
+                    className="flex cursor-pointer items-center justify-center gap-2 rounded-sm border border-dashed border-[#D4A857]/45 bg-[#06142B]/60 px-3 py-2.5 text-xs text-[#EED084] transition-colors hover:border-[#EED084]"
                   >
                     <Upload className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
                     <span className="truncate">
-                      {refFile ? `Ref: ${refFile.name}` : 'Optional Reference Photo (JPG / PNG / PDF)'}
+                      {refFile
+                        ? `Ref: ${refFile.name}`
+                        : 'Optional Design Reference (JPG / PNG / PDF)'}
                     </span>
                   </label>
                   <input
@@ -525,6 +777,18 @@ export function BookingModal({ open, onClose }: BookingModalProps) {
                     className="sr-only"
                   />
                 </div>
+
+                {cms.studioSettings.consentFormUrl && (
+                  <a
+                    href={cms.studioSettings.consentFormUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-1.5 text-[11px] text-[#EED084] underline underline-offset-4 hover:text-[#F6EFE0]"
+                  >
+                    <FileDown className="h-3.5 w-3.5" aria-hidden="true" />
+                    Download Studio Consent Form ({cms.studioSettings.consentFormName || 'PDF'})
+                  </a>
+                )}
 
                 <div className="flex gap-2">
                   <button
@@ -539,13 +803,9 @@ export function BookingModal({ open, onClose }: BookingModalProps) {
                     disabled={submitting}
                     className="flex-1 rounded-sm bg-[#D4A857] px-4 py-2.5 text-xs font-semibold tracking-[0.06em] text-[#06142B] transition-colors hover:bg-[#EED084] disabled:opacity-60"
                   >
-                    {submitting ? 'SUBMITTING…' : 'SUBMIT FOR MANUAL VERIFICATION'}
+                    {submitting ? 'SUBMITTING…' : 'SUBMIT FOR QUOTATION'}
                   </button>
                 </div>
-
-                <p className="text-[11px] leading-snug text-[#C7B897]/80">
-                  Your slot is held pending manual EFT verification ({BUSINESS_CONFIG.bookingPolicy.verificationWindow}) Files are stored privately.
-                </p>
               </>
             )}
           </form>

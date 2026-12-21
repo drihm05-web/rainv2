@@ -1,5 +1,6 @@
 import { ArrowRight } from 'lucide-react';
 import { BUSINESS_CONFIG } from '../config/business.ts';
+import { useCms } from '../context/CmsContext.tsx';
 import { Link } from '../lib/router.tsx';
 import { AdSlot } from '../components/AdSlot.tsx';
 
@@ -35,8 +36,10 @@ const AVOID_LIST = [
 ];
 
 export function AftercarePage({ onOpenBooking }: { onOpenBooking: () => void }) {
+  const { cms } = useCms();
+
   return (
-    <article className="mx-auto max-w-4xl px-4 py-14 sm:px-6 lg:px-8 lg:py-20">
+    <article className="mx-auto max-w-5xl px-4 py-14 sm:px-6 lg:px-8 lg:py-20">
       <header className="border-b border-[#D4A857]/25 pb-8">
         <p className="text-xs font-medium tracking-[0.18em] text-[#D4A857]">
           CLIENT CARE MANUAL
@@ -62,7 +65,49 @@ export function AftercarePage({ onOpenBooking }: { onOpenBooking: () => void }) 
           </section>
         ))}
 
-        <AdSlot slotName="aftercare-editorial" format="horizontal" />
+        {/* Admin-Managed Healed Tattoos Gallery */}
+        {cms.healedGallery.length > 0 && (
+          <section className="pt-4">
+            <p className="text-xs font-medium tracking-[0.18em] text-[#D4A857]">
+              HEALED RESULTS
+            </p>
+            <h2 className="mt-2 font-display text-2xl font-semibold text-[#F6EFE0]">
+              Finished &amp; Healed Tattoos
+            </h2>
+            <p className="mt-2 text-sm text-[#C7B897]">
+              Real examples showing how ink settles calmly beneath healed skin.
+            </p>
+            <div className="mt-6 grid grid-cols-1 gap-5 sm:grid-cols-2 lg:grid-cols-3">
+              {cms.healedGallery.map((item) => (
+                <figure
+                  key={item.id}
+                  className="overflow-hidden border border-[#D4A857]/25 bg-[#0B1F3D]/80"
+                >
+                  <div className="aspect-[4/3] w-full overflow-hidden bg-[#06142B]">
+                    <img
+                      src={item.imageUrl}
+                      alt={item.alt}
+                      loading="lazy"
+                      referrerPolicy="no-referrer"
+                      className="h-full w-full object-cover"
+                    />
+                  </div>
+                  <figcaption className="p-4">
+                    <p className="font-mono text-[11px] text-[#D4A857]">{item.timeframe}</p>
+                    <h3 className="mt-1 font-display text-sm font-semibold text-[#F6EFE0]">
+                      {item.title}
+                    </h3>
+                    {item.caption && (
+                      <p className="mt-1 text-xs leading-relaxed text-[#C7B897]">{item.caption}</p>
+                    )}
+                  </figcaption>
+                </figure>
+              ))}
+            </div>
+          </section>
+        )}
+
+        <AdSlot placement="aftercare" slotName="aftercare-editorial" format="horizontal" />
 
         <section className="border border-[#D4A857]/25 bg-[#0B1F3D]/70 p-6 sm:p-8">
           <h2 className="font-display text-xl font-semibold text-[#EED084]">

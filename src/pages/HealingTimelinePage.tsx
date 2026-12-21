@@ -88,7 +88,7 @@ export function HealingTimelinePage() {
           </section>
         ))}
 
-        <AdSlot slotName="healing-timeline-editorial" format="horizontal" />
+        <AdSlot placement="healing" slotName="healing-timeline-editorial" format="horizontal" />
 
         <div className="flex flex-wrap items-center justify-between gap-4 border-t border-[#D4A857]/20 pt-8">
           <Link

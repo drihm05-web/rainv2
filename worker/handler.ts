@@ -7,8 +7,14 @@ import type {
   GoogleBusinessProfileData,
   GoogleReview,
 } from '../src/types/studio.ts';
+import { DEFAULT_CMS_CONTENT } from '../src/config/defaultCms.ts';
+import type { CmsContent } from '../src/types/cms.ts';
+import { sanitizeCmsContent } from '../server/cmsSanitize.ts';
+import { dispatchStudioNotification } from '../server/notifications.ts';
 import { buildRobotsTxt, buildSitemapXml, injectSsrHtml } from '../server/ssr.ts';
 import type { CfExecutionContext, CloudflareEnv } from './types.ts';
+
+const CMS_CACHE_KEY = 'cms_content_v1';
 
 const SESSION_COOKIE_NAME = 'rsi_admin_session';
 const CONSENT_COOKIE_NAME = 'rsi_consent_pref';
@@ -211,22 +217,34 @@ function getBaseUrl(request: Request, env: CloudflareEnv): string {
   return `${url.protocol}//${url.host}`;
 }
 
+function getSupabaseSecretKey(env: CloudflareEnv): string {
+  return (env.SUPABASE_SECRET_KEY || env.SUPABASE_SERVICE_ROLE_KEY || '').trim();
+}
+
+function getSupabasePublishableKey(env: CloudflareEnv): string {
+  return (env.SUPABASE_PUBLISHABLE_KEY || env.SUPABASE_ANON_KEY || '').trim();
+}
+
 function hasSupabaseService(env: CloudflareEnv): boolean {
   return Boolean(
     env.SUPABASE_URL &&
       /^https:\/\//.test(env.SUPABASE_URL) &&
-      env.SUPABASE_SERVICE_ROLE_KEY
+      getSupabaseSecretKey(env)
   );
 }
 
 function supabaseHeaders(env: CloudflareEnv, extra: Record<string, string> = {}): Record<string, string> {
-  const key = env.SUPABASE_SERVICE_ROLE_KEY || env.SUPABASE_ANON_KEY || '';
-  return {
+  const key = getSupabaseSecretKey(env) || getSupabasePublishableKey(env);
+  const headers: Record<string, string> = {
     apikey: key,
-    Authorization: `Bearer ${key}`,
     'Content-Type': 'application/json',
     ...extra,
   };
+  // Legacy JWT keys expect Authorization: Bearer; new opaque sb_ keys must use apikey only.
+  if (key && !key.startsWith('sb_')) {
+    headers.Authorization = `Bearer ${key}`;
+  }
+  return headers;
 }
 
 function sbUrl(env: CloudflareEnv, pathAndQuery: string): string {
@@ -271,7 +289,43 @@ function generateEftReference(): string {
   const arr = new Uint32Array(1);
   crypto.getRandomValues(arr);
   const num = 100000 + (arr[0]! % 900000);
-  return `RSI-${num}`;
+  return `Tattoo-${num}`;
+}
+
+async function fetchEdgeCms(env: CloudflareEnv): Promise<CmsContent> {
+  if (env.PROFILE_CACHE) {
+    const cached = await env.PROFILE_CACHE.get(CMS_CACHE_KEY);
+    if (cached) {
+      try {
+        return JSON.parse(cached) as CmsContent;
+      } catch {
+        // ignore invalid cache
+      }
+    }
+  }
+  if (hasSupabaseService(env)) {
+    try {
+      const res = await fetch(
+        sbUrl(env, '/rest/v1/studio_cms?select=content&id=eq.main&limit=1'),
+        { headers: supabaseHeaders(env) }
+      );
+      if (res.ok) {
+        const rows = (await res.json()) as Array<{ content?: CmsContent }>;
+        if (rows[0]?.content) {
+          const sanitized = sanitizeCmsContent(rows[0].content);
+          if (env.PROFILE_CACHE) {
+            await env.PROFILE_CACHE.put(CMS_CACHE_KEY, JSON.stringify(sanitized), {
+              expirationTtl: 3600,
+            });
+          }
+          return sanitized;
+        }
+      }
+    } catch {
+      // fall through cleanly to defaults if table is absent
+    }
+  }
+  return DEFAULT_CMS_CONTENT;
 }
 
 function safeCsvCell(value: string | number | null | undefined): string {
@@ -395,7 +449,10 @@ async function fetchEdgeGoogleProfile(
   if (hasSupabaseService(env)) {
     try {
       const res = await fetch(
-        sbUrl(env, '/rest/v1/gbp_sync_snapshots?select=*&order=synced_at.desc&limit=1'),
+        sbUrl(
+          env,
+          '/rest/v1/gbp_sync_snapshots?select=display_name,formatted_address,national_phone_number,website_uri,google_maps_uri,rating,user_rating_count,opening_hours,reviews,synced_at&order=synced_at.desc&limit=1'
+        ),
         { headers: supabaseHeaders(env) }
       );
       if (res.ok) {
@@ -437,6 +494,18 @@ async function fetchEdgeGoogleProfile(
 }
 
 function mapSupabaseBooking(row: Record<string, unknown>): AdminBookingView {
+  const quotedTotal =
+    row.quoted_total_zar !== null && row.quoted_total_zar !== undefined
+      ? Number(row.quoted_total_zar)
+      : null;
+  const depositPercent = Number(row.deposit_percent || 50);
+  const depositZar = Number(row.deposit_zar || 0);
+  const finalBalanceZar =
+    row.final_balance_zar !== null && row.final_balance_zar !== undefined
+      ? Number(row.final_balance_zar)
+      : quotedTotal !== null
+      ? Math.max(0, quotedTotal - depositZar)
+      : 0;
   return {
     id: String(row.id),
     reference: String(row.reference),
@@ -447,7 +516,15 @@ function mapSupabaseBooking(row: Record<string, unknown>): AdminBookingView {
     slotDate: String(row.slot_date),
     slotTime: String(row.slot_time),
     slotKey: String(row.slot_key),
-    depositZar: Number(row.deposit_zar || 0),
+    quotedTotalZar: quotedTotal,
+    depositPercent,
+    depositZar,
+    finalBalanceZar,
+    quoteNotes: row.quote_notes ? String(row.quote_notes) : '',
+    quotedAt: row.quoted_at ? String(row.quoted_at) : null,
+    quotedBy: row.quoted_by ? String(row.quoted_by) : null,
+    clientAcceptedAt: row.client_accepted_at ? String(row.client_accepted_at) : null,
+    clientDeclinedReason: row.client_declined_reason ? String(row.client_declined_reason) : null,
     clientName: String(row.client_name),
     clientEmail: String(row.client_email),
     clientPhone: String(row.client_phone),
@@ -457,14 +534,56 @@ function mapSupabaseBooking(row: Record<string, unknown>): AdminBookingView {
     rejectionReason: row.rejection_reason ? String(row.rejection_reason) : null,
     hasProofOfPayment: Boolean(row.pop_storage_path),
     hasReferencePhoto: Boolean(row.ref_storage_path),
+    hasFinalBalanceReceipt: Boolean(row.final_receipt_storage_path),
     proofOriginalName: row.pop_original_name ? String(row.pop_original_name) : null,
     referenceOriginalName: row.ref_original_name ? String(row.ref_original_name) : null,
+    finalReceiptOriginalName: row.final_receipt_original_name
+      ? String(row.final_receipt_original_name)
+      : null,
     proofMimeType: row.pop_mime_type ? String(row.pop_mime_type) : null,
     referenceMimeType: row.ref_mime_type ? String(row.ref_mime_type) : null,
+    finalReceiptMimeType: row.final_receipt_mime_type ? String(row.final_receipt_mime_type) : null,
+    completedAt: row.completed_at ? String(row.completed_at) : null,
+    finalBalancePaidAt: row.final_balance_paid_at ? String(row.final_balance_paid_at) : null,
+    finalBalanceMethod:
+      row.final_balance_method === 'cash'
+        ? 'cash'
+        : row.final_balance_method === 'eft'
+        ? 'eft'
+        : null,
+    finalBalanceNotes: row.final_balance_notes ? String(row.final_balance_notes) : '',
     createdAt: String(row.created_at),
     updatedAt: String(row.updated_at),
     verifiedAt: row.verified_at ? String(row.verified_at) : null,
     verifiedBy: row.verified_by ? String(row.verified_by) : null,
+  };
+}
+
+function toEdgeClientStatus(b: AdminBookingView) {
+  return {
+    reference: b.reference,
+    status: b.status,
+    artistName: b.artistName,
+    styleName: b.styleName,
+    slotDate: b.slotDate,
+    slotTime: b.slotTime,
+    placement: b.placement,
+    clientName: b.clientName,
+    quotedTotalZar: b.quotedTotalZar,
+    depositPercent: b.depositPercent,
+    depositZar: b.depositZar,
+    finalBalanceZar: b.finalBalanceZar,
+    quoteNotes: b.quoteNotes,
+    quotedAt: b.quotedAt,
+    clientAcceptedAt: b.clientAcceptedAt,
+    rejectionReason: b.rejectionReason,
+    hasProofOfPayment: b.hasProofOfPayment,
+    proofOriginalName: b.proofOriginalName,
+    completedAt: b.completedAt,
+    finalBalancePaidAt: b.finalBalancePaidAt,
+    finalBalanceMethod: b.finalBalanceMethod,
+    createdAt: b.createdAt,
+    updatedAt: b.updatedAt,
   };
 }
 
@@ -516,14 +635,18 @@ async function uploadToSupabaseBucket(
       ? '.png'
       : '.jpg';
   const storedPath = `${crypto.randomUUID()}${ext}`;
+  const secretKey = getSupabaseSecretKey(env);
+  const uploadHeaders: Record<string, string> = {
+    apikey: secretKey,
+    'Content-Type': verifiedMime,
+    'x-upsert': 'false',
+  };
+  if (secretKey && !secretKey.startsWith('sb_')) {
+    uploadHeaders.Authorization = `Bearer ${secretKey}`;
+  }
   const res = await fetch(sbUrl(env, `/storage/v1/object/${bucket}/${storedPath}`), {
     method: 'POST',
-    headers: {
-      apikey: env.SUPABASE_SERVICE_ROLE_KEY || '',
-      Authorization: `Bearer ${env.SUPABASE_SERVICE_ROLE_KEY || ''}`,
-      'Content-Type': verifiedMime,
-      'x-upsert': 'false',
-    },
+    headers: uploadHeaders,
     body: bytes.slice().buffer,
   });
   if (!res.ok) {
@@ -592,6 +715,11 @@ export async function handleEdgeRequest(
     });
   }
 
+  // Permanent 301 redirect for removed /styles route
+  if (pathname === '/styles' && request.method === 'GET') {
+    return Response.redirect(`${baseUrl}/#portfolio`, 301);
+  }
+
   // 2. API ROUTES
   if (pathname.startsWith('/api/')) {
     return handleApi(request, url, pathname, env);
@@ -607,8 +735,11 @@ export async function handleEdgeRequest(
     const assetRes = await env.ASSETS.fetch(new Request(new URL('/index.html', request.url)));
     if (assetRes.ok) {
       const template = await assetRes.text();
-      const profile = await fetchEdgeGoogleProfile(env, false);
-      const html = injectSsrHtml(template, pathname, baseUrl, profile);
+      const [profile, cms] = await Promise.all([
+        fetchEdgeGoogleProfile(env, false),
+        fetchEdgeCms(env),
+      ]);
+      const html = injectSsrHtml(template, pathname, baseUrl, profile, cms);
       return new Response(html, {
         status: 200,
         headers: {
@@ -632,6 +763,14 @@ async function handleApi(
   pathname: string,
   env: CloudflareEnv
 ): Promise<Response> {
+  // --- Public: Batched Edge-Cached CMS Content ---
+  if (pathname === '/api/cms' && request.method === 'GET') {
+    const cms = await fetchEdgeCms(env);
+    return jsonResponse(cms, 200, {
+      'Cache-Control': 'public, max-age=60, s-maxage=3600',
+    });
+  }
+
   // --- Public: Google Profile Proxy ---
   if (pathname === '/api/google-profile' && request.method === 'GET') {
     const force = url.searchParams.get('refresh') === '1';
@@ -741,32 +880,46 @@ async function handleApi(
       }
     }
 
-    const slots = BUSINESS_CONFIG.slotSchedule.map((time) => {
-      if (blockedTimes.has(time)) return { time, available: false, reason: 'blocked' as const };
+    const edgeCms = await fetchEdgeCms(env);
+    const dayOfWeek = new Date(`${date}T12:00:00Z`).getUTCDay();
+    const isClosedDay =
+      !edgeCms.scheduling.availableDays.includes(dayOfWeek) ||
+      edgeCms.scheduling.blackoutDates.includes(date);
+
+    const slotTimes =
+      edgeCms.scheduling.slotTimes.length > 0
+        ? edgeCms.scheduling.slotTimes
+        : [...BUSINESS_CONFIG.slotSchedule];
+
+    const slots = slotTimes.map((time) => {
+      if (isClosedDay || blockedTimes.has(time)) {
+        return { time, available: false, reason: 'blocked' as const };
+      }
       const state = bookedMap.get(time);
       if (state) return { time, available: false, reason: state };
       return { time, available: true, reason: 'available' as const };
     });
 
-    return jsonResponse({ artistId, date, slots });
+    return jsonResponse({ artistId, date, isClosedDay, slots });
   }
 
-  // --- Public: Create Manual EFT Booking (Supabase RPC + Private Storage) ---
+  // --- Public: Step 1 — Submit Booking Request (NO POP uploaded yet) ---
   if (pathname === '/api/bookings' && request.method === 'POST') {
     if (!hasSupabaseService(env)) {
       return jsonResponse(
         {
           error:
-            'Supabase is not yet configured on this Worker. Set SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY in Cloudflare Variables and Secrets.',
+            'Supabase is not yet configured on this Worker. Set SUPABASE_URL and SUPABASE_SECRET_KEY in Cloudflare Variables and Secrets.',
         },
         503
       );
     }
 
     try {
+      const edgeCms = await fetchEdgeCms(env);
       const body = (await request.json()) as Record<string, unknown>;
       const artistId = String(body.artistId || '').trim();
-      const styleId = String(body.styleId || '').trim();
+      const styleId = String(body.styleId || 'custom').trim();
       const slotDate = String(body.slotDate || '').trim();
       const slotTime = String(body.slotTime || '').trim();
       const clientName = String(body.clientName || '').trim().slice(0, 120);
@@ -774,15 +927,21 @@ async function handleApi(
       const clientPhone = String(body.clientPhone || '').trim().slice(0, 40);
       const placement = String(body.placement || '').trim().slice(0, 160);
       const storyNotes = String(body.storyNotes || '').trim().slice(0, 1200);
-      const providedRef = String(body.reference || '').trim().toUpperCase();
+      const providedRef = String(body.reference || '').trim();
 
-      const artist = BUSINESS_CONFIG.artists.find((a) => a.id === artistId);
+      const artist =
+        edgeCms.scheduling.artists.find((a) => a.id === artistId && a.active) ||
+        BUSINESS_CONFIG.artists.find((a) => a.id === artistId);
       const style = BUSINESS_CONFIG.tattooStyles.find((s) => s.id === styleId);
-      if (!artist || !style) return jsonResponse({ error: 'Invalid artist or style.' }, 400);
+      if (!artist) return jsonResponse({ error: 'Invalid artist.' }, 400);
       if (!/^\d{4}-\d{2}-\d{2}$/.test(slotDate)) {
         return jsonResponse({ error: 'Please select a valid date.' }, 400);
       }
-      if (!(BUSINESS_CONFIG.slotSchedule as readonly string[]).includes(slotTime)) {
+      const allowedTimes =
+        edgeCms.scheduling.slotTimes.length > 0
+          ? edgeCms.scheduling.slotTimes
+          : [...BUSINESS_CONFIG.slotSchedule];
+      if (!allowedTimes.includes(slotTime)) {
         return jsonResponse({ error: 'Please select a valid time slot.' }, 400);
       }
       if (clientName.length < 2 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(clientEmail)) {
@@ -792,18 +951,14 @@ async function handleApi(
         return jsonResponse({ error: 'Provide your contact number and placement.' }, 400);
       }
 
-      const popInput = body.proofOfPayment as { name?: string; mimeType?: string; base64Data?: string } | undefined;
-      if (!popInput?.base64Data) {
-        return jsonResponse({ error: 'Please attach your EFT proof of payment.' }, 400);
-      }
-
-      const popStored = await uploadToSupabaseBucket(env, 'proofs-of-payment', popInput);
       const refInput = body.referencePhoto as { name?: string; mimeType?: string; base64Data?: string } | null | undefined;
       const refStored = refInput?.base64Data
         ? await uploadToSupabaseBucket(env, 'booking-references', refInput)
         : null;
 
-      const reference = /^RSI-\d{6}$/.test(providedRef) ? providedRef : generateEftReference();
+      const reference = /^Tattoo-\d{6}$/i.test(providedRef)
+        ? providedRef.replace(/^tattoo-/i, 'Tattoo-')
+        : generateEftReference();
 
       const rpcRes = await fetch(sbUrl(env, '/rest/v1/rpc/create_booking_with_lock'), {
         method: 'POST',
@@ -812,19 +967,19 @@ async function handleApi(
           p_reference: reference,
           p_artist_id: artist.id,
           p_artist_name: artist.name,
-          p_style_id: style.id,
-          p_style_name: style.name,
+          p_style_id: style?.id || 'custom',
+          p_style_name: style?.name || 'Custom Design',
           p_slot_date: slotDate,
           p_slot_time: slotTime,
-          p_deposit_zar: style.depositZar,
+          p_deposit_zar: 0,
           p_client_name: clientName,
           p_client_email: clientEmail,
           p_client_phone: clientPhone,
           p_placement: placement,
           p_story_notes: storyNotes,
-          p_pop_storage_path: popStored.path,
-          p_pop_original_name: popStored.originalName,
-          p_pop_mime_type: popStored.mimeType,
+          p_pop_storage_path: null,
+          p_pop_original_name: null,
+          p_pop_mime_type: null,
           p_ref_storage_path: refStored?.path ?? null,
           p_ref_original_name: refStored?.originalName ?? null,
           p_ref_mime_type: refStored?.mimeType ?? null,
@@ -839,27 +994,162 @@ async function handleApi(
             409
           );
         }
-        return jsonResponse({ error: 'Unable to record booking right now.' }, 400);
+        return jsonResponse({ error: 'Unable to record booking request right now.' }, 400);
       }
 
       const created = (await rpcRes.json()) as Record<string, unknown>;
-      return jsonResponse(
-        {
-          reference: String(created.reference || reference),
-          status: String(created.status || 'pending_verification'),
+      // Explicitly move new request into awaiting_quotation
+      if (created.id) {
+        await fetch(sbUrl(env, `/rest/v1/bookings?id=eq.${encodeURIComponent(String(created.id))}`), {
+          method: 'PATCH',
+          headers: supabaseHeaders(env, { Prefer: 'return=minimal' }),
+          body: JSON.stringify({ status: 'awaiting_quotation', deposit_zar: 0 }),
+        }).catch(() => {});
+      }
+
+      const finalRef = String(created.reference || reference);
+      const refSignedUrl = refStored?.path
+        ? await createSupabaseSignedUrl(env, 'booking-references', refStored.path)
+        : null;
+      const notify = await dispatchStudioNotification(env, {
+        event: 'booking_requested',
+        reference: finalRef,
+        toAdminEmail: edgeCms.studioSettings.adminNotificationEmail || BUSINESS_CONFIG.contact.email,
+        subject: `New Tattoo Quote Request: ${finalRef} (${clientName})`,
+        summary: `${clientName} submitted a new custom tattoo request for ${slotDate} at ${slotTime}. Open /admin to review and issue a quote.`,
+        trackingUrl: `${url.origin}/admin`,
+        signedFileUrl: refSignedUrl || (refStored?.path ? `booking-references/${refStored.path}` : null),
+        signedFileLabel: refStored
+          ? `Design Reference: ${refStored.originalName}${refSignedUrl ? ' (5-min link)' : ' (private path)'}`
+          : null,
+        payload: {
+          clientName,
+          clientEmail,
+          clientPhone,
+          artist: artist.name,
           slotDate,
           slotTime,
-          depositZar: style.depositZar,
-          verificationWindow: BUSINESS_CONFIG.bookingPolicy.verificationWindow,
+          placement,
+          notes: storyNotes || 'None provided',
+          referenceFile: refStored?.originalName || 'None uploaded',
+        },
+      });
+
+      return jsonResponse(
+        {
+          reference: finalRef,
+          status: 'awaiting_quotation',
+          slotDate,
+          slotTime,
+          depositPercent: edgeCms.studioSettings.depositPercent || 50,
+          trackingUrl: `/track?ref=${encodeURIComponent(finalRef)}`,
+          notificationChannel: notify.channel,
         },
         201
       );
     } catch (err) {
       return jsonResponse(
-        { error: err instanceof Error ? err.message : 'Unable to submit booking.' },
+        { error: err instanceof Error ? err.message : 'Unable to submit booking request.' },
         400
       );
     }
+  }
+
+  // --- Public: Client Booking Lookup by Tattoo-XXXXXX ---
+  const clientLookupMatch = pathname.match(/^\/api\/bookings\/([^/]+)$/);
+  if (clientLookupMatch && request.method === 'GET' && hasSupabaseService(env)) {
+    const ref = decodeURIComponent(clientLookupMatch[1]!);
+    const res = await fetch(
+      sbUrl(
+        env,
+        `/rest/v1/bookings?select=id,reference,artist_id,artist_name,style_id,style_name,slot_date,slot_time,slot_key,deposit_zar,client_name,client_email,client_phone,placement,story_notes,status,rejection_reason,pop_storage_path,pop_original_name,pop_mime_type,ref_storage_path,ref_original_name,ref_mime_type,created_at,updated_at,verified_at,verified_by&reference=ilike.${encodeURIComponent(
+          ref
+        )}&limit=1`
+      ),
+      { headers: supabaseHeaders(env) }
+    );
+    const rows = res.ok ? ((await res.json()) as Array<Record<string, unknown>>) : [];
+    if (!rows[0]) return jsonResponse({ error: 'Booking not found.' }, 404);
+    return jsonResponse(toEdgeClientStatus(mapSupabaseBooking(rows[0])));
+  }
+
+  // --- Public: Step 3 — Client Accept/Decline Quote ---
+  const respondMatch = pathname.match(/^\/api\/bookings\/([^/]+)\/respond$/);
+  if (respondMatch && request.method === 'POST' && hasSupabaseService(env)) {
+    const ref = decodeURIComponent(respondMatch[1]!);
+    const body = (await request.json().catch(() => ({}))) as { action?: string; reason?: string };
+    const action = body.action === 'decline' ? 'decline' : body.action === 'accept' ? 'accept' : '';
+    if (!action) return jsonResponse({ error: 'Invalid action.' }, 400);
+    const nextStatus = action === 'accept' ? 'accepted' : 'declined';
+    const patchRes = await fetch(
+      sbUrl(env, `/rest/v1/bookings?reference=ilike.${encodeURIComponent(ref)}`),
+      {
+        method: 'PATCH',
+        headers: supabaseHeaders(env, { Prefer: 'return=representation' }),
+        body: JSON.stringify({ status: nextStatus, updated_at: new Date().toISOString() }),
+      }
+    );
+    const rows = patchRes.ok ? ((await patchRes.json()) as Array<Record<string, unknown>>) : [];
+    if (!rows[0]) return jsonResponse({ error: 'Booking not found.' }, 404);
+    return jsonResponse(toEdgeClientStatus(mapSupabaseBooking(rows[0])));
+  }
+
+  // --- Public: Step 4 — Upload Deposit POP after quote acceptance ---
+  const proofMatch = pathname.match(/^\/api\/bookings\/([^/]+)\/proof$/);
+  if (proofMatch && request.method === 'POST' && hasSupabaseService(env)) {
+    const ref = decodeURIComponent(proofMatch[1]!);
+    const body = (await request.json().catch(() => ({}))) as {
+      proofOfPayment?: { name?: string; mimeType?: string; base64Data?: string };
+    };
+    if (!body.proofOfPayment?.base64Data) {
+      return jsonResponse({ error: 'Proof of payment file is required.' }, 400);
+    }
+    const stored = await uploadToSupabaseBucket(env, 'proofs-of-payment', body.proofOfPayment);
+    const patchRes = await fetch(
+      sbUrl(
+        env,
+        `/rest/v1/bookings?reference=ilike.${encodeURIComponent(ref)}&status=in.(accepted,rejected)`
+      ),
+      {
+        method: 'PATCH',
+        headers: supabaseHeaders(env, { Prefer: 'return=representation' }),
+        body: JSON.stringify({
+          status: 'deposit_pending_verification',
+          pop_storage_path: stored.path,
+          pop_original_name: stored.originalName,
+          pop_mime_type: stored.mimeType,
+          updated_at: new Date().toISOString(),
+        }),
+      }
+    );
+    const rows = patchRes.ok ? ((await patchRes.json()) as Array<Record<string, unknown>>) : [];
+    if (!rows[0]) {
+      return jsonResponse(
+        { error: 'Please accept your quotation before uploading deposit proof of payment.' },
+        409
+      );
+    }
+    const mapped = mapSupabaseBooking(rows[0]);
+    const edgeCms = await fetchEdgeCms(env);
+    const popSignedUrl = await createSupabaseSignedUrl(env, 'proofs-of-payment', stored.path);
+    await dispatchStudioNotification(env, {
+      event: 'deposit_pop_uploaded',
+      reference: mapped.reference,
+      toAdminEmail: edgeCms.studioSettings.adminNotificationEmail || BUSINESS_CONFIG.contact.email,
+      subject: `Deposit POP Uploaded: ${mapped.reference}`,
+      summary: `${mapped.clientName} uploaded deposit proof of payment for ${mapped.reference}.`,
+      trackingUrl: `${url.origin}/admin`,
+      signedFileUrl: popSignedUrl || `proofs-of-payment/${stored.path}`,
+      signedFileLabel: `Proof of Payment: ${stored.originalName}${popSignedUrl ? ' (5-min link)' : ' (private path)'}`,
+      payload: {
+        clientName: mapped.clientName,
+        clientEmail: mapped.clientEmail,
+        clientPhone: mapped.clientPhone,
+        slotDate: mapped.slotDate,
+        slotTime: mapped.slotTime,
+      },
+    });
+    return jsonResponse(toEdgeClientStatus(mapped));
   }
 
   // --- Auth Status ---
@@ -892,11 +1182,12 @@ async function handleApi(
     }
 
     // Optional Supabase Auth fallback for staff listed in admin_profiles
-    if (env.SUPABASE_URL && env.SUPABASE_ANON_KEY && hasSupabaseService(env) && email) {
+    const publicKey = getSupabasePublishableKey(env);
+    if (env.SUPABASE_URL && publicKey && hasSupabaseService(env) && email) {
       const authRes = await fetch(sbUrl(env, '/auth/v1/token?grant_type=password'), {
         method: 'POST',
         headers: {
-          apikey: env.SUPABASE_ANON_KEY,
+          apikey: publicKey,
           'Content-Type': 'application/json',
         },
         body: JSON.stringify({ email, password }),
@@ -942,9 +1233,81 @@ async function handleApi(
     ) {
       return jsonResponse({ error: 'Request origin verification failed.' }, 403);
     }
+    // Admin CMS update (works via KV even before optional studio_cms table exists)
+    if (pathname === '/api/admin/cms' && request.method === 'PUT') {
+      try {
+        const body = await request.json();
+        const sanitized = sanitizeCmsContent(body);
+        if (env.PROFILE_CACHE) {
+          await env.PROFILE_CACHE.put(CMS_CACHE_KEY, JSON.stringify(sanitized), {
+            expirationTtl: 86400,
+          });
+        }
+        if (hasSupabaseService(env)) {
+          await fetch(sbUrl(env, '/rest/v1/studio_cms?on_conflict=id'), {
+            method: 'POST',
+            headers: supabaseHeaders(env, { Prefer: 'resolution=merge-duplicates,return=minimal' }),
+            body: JSON.stringify({
+              id: 'main',
+              content: sanitized,
+              updated_at: sanitized.updatedAt,
+            }),
+          }).catch(() => {});
+        }
+        return jsonResponse(sanitized);
+      } catch (err) {
+        return jsonResponse(
+          { error: err instanceof Error ? err.message : 'Invalid CMS payload.' },
+          400
+        );
+      }
+    }
+
+    // Admin CMS image / video / PDF upload (returns verified data URI safe for edge storage)
+    if (pathname === '/api/admin/media' && request.method === 'POST') {
+      const body = (await request.json().catch(() => ({}))) as {
+        base64Data?: string;
+        originalName?: string;
+      };
+      const raw = String(body.base64Data || '');
+      const okMime = /^data:(image\/(jpeg|jpg|png|webp)|video\/(mp4|webm)|application\/pdf);base64,/i.test(
+        raw
+      );
+      if (!raw || !okMime) {
+        return jsonResponse(
+          { error: 'Only valid JPG, PNG, WebP images, MP4/WebM videos, or PDF files are accepted.' },
+          400
+        );
+      }
+      const bytes = base64ToBytes(raw);
+      const isVideo = /^data:video\//i.test(raw);
+      const isPdf = /^data:application\/pdf/i.test(raw);
+      const maxBytes = isVideo ? 20 * 1024 * 1024 : isPdf ? 10 * 1024 * 1024 : 5 * 1024 * 1024;
+      if (bytes.length > maxBytes) {
+        return jsonResponse(
+          {
+            error: isVideo
+              ? 'Video must be 20 MB or smaller.'
+              : isPdf
+              ? 'PDF must be 10 MB or smaller.'
+              : 'Image must be 5 MB or smaller.',
+          },
+          400
+        );
+      }
+      return jsonResponse(
+        {
+          url: raw,
+          originalName: String(body.originalName || 'media').slice(0, 80),
+          kind: isVideo ? 'video' : isPdf ? 'pdf' : 'image',
+        },
+        201
+      );
+    }
+
     if (!hasSupabaseService(env)) {
       return jsonResponse(
-        { error: 'Connect SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY in Cloudflare secrets.' },
+        { error: 'Connect SUPABASE_URL and SUPABASE_SECRET_KEY (or legacy SUPABASE_SERVICE_ROLE_KEY) in Cloudflare secrets.' },
         503
       );
     }
@@ -968,7 +1331,15 @@ async function handleApi(
       const all = rawRows.map(mapSupabaseBooking);
 
       let filtered = all;
-      if (status !== 'all') filtered = filtered.filter((b) => b.status === status);
+      if (status !== 'all') {
+        if (status === 'deposit_pending_verification') {
+          filtered = filtered.filter(
+            (b) => b.status === 'deposit_pending_verification' || b.status === 'pending_verification'
+          );
+        } else {
+          filtered = filtered.filter((b) => b.status === status);
+        }
+      }
       if (search) {
         const q = search.toLowerCase();
         filtered = filtered.filter(
@@ -982,17 +1353,129 @@ async function handleApi(
 
       const counts = {
         all: all.length,
-        pending_verification: all.filter((b) => b.status === 'pending_verification').length,
+        awaiting_quotation: all.filter((b) => b.status === 'awaiting_quotation').length,
+        quoted: all.filter((b) => b.status === 'quoted').length,
+        accepted: all.filter((b) => b.status === 'accepted').length,
+        deposit_pending_verification: all.filter(
+          (b) => b.status === 'deposit_pending_verification' || b.status === 'pending_verification'
+        ).length,
         confirmed: all.filter((b) => b.status === 'confirmed').length,
-        rejected: all.filter((b) => b.status === 'rejected').length,
+        completed: all.filter((b) => b.status === 'completed').length,
+        rejected: all.filter((b) => b.status === 'rejected' || b.status === 'declined').length,
         cancelled: all.filter((b) => b.status === 'cancelled').length,
         pendingTotalZar: all
-          .filter((b) => b.status === 'pending_verification')
+          .filter(
+            (b) => b.status === 'deposit_pending_verification' || b.status === 'pending_verification'
+          )
           .reduce((acc, b) => acc + b.depositZar, 0),
       };
 
       const items = filtered.slice((page - 1) * pageSize, page * pageSize);
       return jsonResponse({ items, total: filtered.length, page, pageSize, counts });
+    }
+
+    // Step 2: Admin Issue Quotation (50% deposit auto-calculated)
+    const quoteMatch = pathname.match(/^\/api\/admin\/bookings\/([^/]+)\/quote$/);
+    if (quoteMatch && request.method === 'POST') {
+      const id = quoteMatch[1]!;
+      const body = (await request.json().catch(() => ({}))) as {
+        quotedTotalZar?: number;
+        quoteNotes?: string;
+      };
+      const total = Math.round(Number(body.quotedTotalZar));
+      if (!Number.isFinite(total) || total <= 0 || total > 500000) {
+        return jsonResponse({ error: 'Valid quotation amount in ZAR is required.' }, 400);
+      }
+      const edgeCms = await fetchEdgeCms(env);
+      const pct = edgeCms.studioSettings.depositPercent || 50;
+      const depositZar = Math.round((total * pct) / 100);
+      const now = new Date().toISOString();
+      const patchRes = await fetch(
+        sbUrl(env, `/rest/v1/bookings?id=eq.${encodeURIComponent(id)}`),
+        {
+          method: 'PATCH',
+          headers: supabaseHeaders(env, { Prefer: 'return=representation' }),
+          body: JSON.stringify({
+            status: 'quoted',
+            deposit_zar: depositZar,
+            updated_at: now,
+          }),
+        }
+      );
+      if (!patchRes.ok) return jsonResponse({ error: 'Failed to issue quote.' }, 502);
+      const rows = (await patchRes.json()) as Array<Record<string, unknown>>;
+      if (!rows[0]) return jsonResponse({ error: 'Booking not found.' }, 404);
+      const mapped = {
+        ...mapSupabaseBooking(rows[0]),
+        quotedTotalZar: total,
+        depositPercent: pct,
+        depositZar,
+        finalBalanceZar: Math.max(0, total - depositZar),
+        quoteNotes: String(body.quoteNotes || '').slice(0, 800),
+        quotedAt: now,
+        quotedBy: session.email,
+      };
+      await fetch(sbUrl(env, '/rest/v1/audit_logs'), {
+        method: 'POST',
+        headers: supabaseHeaders(env, { Prefer: 'return=minimal' }),
+        body: JSON.stringify({
+          booking_id: mapped.id,
+          booking_reference: mapped.reference,
+          actor: session.email,
+          action: 'quote_issued',
+          details: `Issued quotation of R${total} (${pct}% deposit: R${depositZar}).`,
+        }),
+      }).catch(() => {});
+      await dispatchStudioNotification(env, {
+        event: 'quote_issued',
+        reference: mapped.reference,
+        toClientEmail: mapped.clientEmail,
+        subject: `Your RainSmiles Ink Quote: ${mapped.reference}`,
+        summary: `Your custom tattoo quote is R${total} (${pct}% deposit: R${depositZar}). Review and accept at ${url.origin}/track?ref=${encodeURIComponent(mapped.reference)}.`,
+        trackingUrl: `${url.origin}/track?ref=${encodeURIComponent(mapped.reference)}`,
+      });
+      return jsonResponse(mapped);
+    }
+
+    // Step 6: Admin Mark Session Completed & Final 50% Balance Paid
+    const completeMatch = pathname.match(/^\/api\/admin\/bookings\/([^/]+)\/complete$/);
+    if (completeMatch && request.method === 'POST') {
+      const id = completeMatch[1]!;
+      const body = (await request.json().catch(() => ({}))) as {
+        method?: string;
+        notes?: string;
+      };
+      const method = body.method === 'cash' ? 'cash' : 'eft';
+      const now = new Date().toISOString();
+      const patchRes = await fetch(
+        sbUrl(env, `/rest/v1/bookings?id=eq.${encodeURIComponent(id)}`),
+        {
+          method: 'PATCH',
+          headers: supabaseHeaders(env, { Prefer: 'return=representation' }),
+          body: JSON.stringify({ status: 'completed', updated_at: now }),
+        }
+      );
+      if (!patchRes.ok) return jsonResponse({ error: 'Failed to mark session completed.' }, 502);
+      const rows = (await patchRes.json()) as Array<Record<string, unknown>>;
+      if (!rows[0]) return jsonResponse({ error: 'Booking not found.' }, 404);
+      const mapped = {
+        ...mapSupabaseBooking(rows[0]),
+        completedAt: now,
+        finalBalancePaidAt: now,
+        finalBalanceMethod: method as 'eft' | 'cash',
+      };
+      await fetch(sbUrl(env, '/rest/v1/audit_logs'), {
+        method: 'POST',
+        headers: supabaseHeaders(env, { Prefer: 'return=minimal' }),
+        body: JSON.stringify({
+          booking_id: mapped.id,
+          booking_reference: mapped.reference,
+          actor: session.email,
+          action: 'session_completed',
+          details: `Marked session completed. Final balance settled via ${method.toUpperCase()}.`,
+        }),
+      }).catch(() => {});
+      return jsonResponse(mapped);
     }
 
     // Export CSV
@@ -1060,7 +1543,10 @@ async function handleApi(
       const pageSize = Math.min(100, Math.max(1, Number(url.searchParams.get('pageSize') || 40)));
       const offset = (page - 1) * pageSize;
       const res = await fetch(
-        sbUrl(env, `/rest/v1/audit_logs?select=*&order=created_at.desc&limit=${pageSize}&offset=${offset}`),
+        sbUrl(
+          env,
+          `/rest/v1/audit_logs?select=id,booking_id,booking_reference,actor,action,details,created_at&order=created_at.desc&limit=${pageSize}&offset=${offset}`
+        ),
         { headers: supabaseHeaders(env) }
       );
       const rows = res.ok ? ((await res.json()) as Array<Record<string, unknown>>) : [];
@@ -1069,9 +1555,13 @@ async function handleApi(
 
     // Blocked Slots
     if (pathname === '/api/admin/slots/blocked' && request.method === 'GET') {
-      const res = await fetch(sbUrl(env, '/rest/v1/blocked_slots?select=*&order=slot_date.asc'), {
-        headers: supabaseHeaders(env),
-      });
+      const res = await fetch(
+        sbUrl(
+          env,
+          '/rest/v1/blocked_slots?select=id,artist_id,slot_date,slot_time,slot_key,reason,created_by,created_at&order=slot_date.asc'
+        ),
+        { headers: supabaseHeaders(env) }
+      );
       const rows = res.ok ? ((await res.json()) as Array<Record<string, unknown>>) : [];
       return jsonResponse({ items: rows.map(mapSupabaseBlocked) });
     }
@@ -1161,6 +1651,20 @@ async function handleApi(
               : `${decision} booking. Reason: ${reason}`,
         }),
       });
+      await dispatchStudioNotification(env, {
+        event: decision === 'confirmed' ? 'deposit_approved' : 'deposit_rejected',
+        reference: updated.reference,
+        toClientEmail: updated.clientEmail,
+        subject:
+          decision === 'confirmed'
+            ? `Deposit Confirmed — ${updated.reference}`
+            : `Deposit Update Required — ${updated.reference}`,
+        summary:
+          decision === 'confirmed'
+            ? `Your ${updated.depositPercent}% deposit (R${updated.depositZar}) is verified. Your session on ${updated.slotDate} at ${updated.slotTime} is confirmed!`
+            : `Your deposit verification needs attention. Reason: ${reason}`,
+        trackingUrl: `${url.origin}/track?ref=${encodeURIComponent(updated.reference)}`,
+      });
       return jsonResponse(updated);
     }
 
@@ -1170,11 +1674,17 @@ async function handleApi(
       const id = detailMatch[1]!;
       const [bkRes, logRes] = await Promise.all([
         fetch(
-          sbUrl(env, `/rest/v1/bookings?select=*&id=eq.${encodeURIComponent(id)}&limit=1`),
+          sbUrl(
+            env,
+            `/rest/v1/bookings?select=id,reference,artist_id,artist_name,style_id,style_name,slot_date,slot_time,slot_key,deposit_zar,client_name,client_email,client_phone,placement,story_notes,status,rejection_reason,pop_storage_path,pop_original_name,pop_mime_type,ref_storage_path,ref_original_name,ref_mime_type,created_at,updated_at,verified_at,verified_by&id=eq.${encodeURIComponent(id)}&limit=1`
+          ),
           { headers: supabaseHeaders(env) }
         ),
         fetch(
-          sbUrl(env, `/rest/v1/audit_logs?select=*&booking_id=eq.${encodeURIComponent(id)}&order=created_at.desc`),
+          sbUrl(
+            env,
+            `/rest/v1/audit_logs?select=id,booking_id,booking_reference,actor,action,details,created_at&booking_id=eq.${encodeURIComponent(id)}&order=created_at.desc`
+          ),
           { headers: supabaseHeaders(env) }
         ),
       ]);

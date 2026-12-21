@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { X } from 'lucide-react';
-import { BUSINESS_CONFIG, type PortfolioItem } from '../config/business.ts';
+import { useCms } from '../context/CmsContext.tsx';
+import type { PortfolioEntry } from '../types/cms.ts';
 
 function GoldCornerFrame({ className = '' }: { className?: string }) {
   return (
@@ -14,7 +15,9 @@ function GoldCornerFrame({ className = '' }: { className?: string }) {
 }
 
 export function PortfolioShowcase({ onBookStyle }: { onBookStyle?: () => void }) {
-  const [selected, setSelected] = useState<PortfolioItem | null>(null);
+  const { cms } = useCms();
+  const [activeCategory, setActiveCategory] = useState<string>('All');
+  const [selected, setSelected] = useState<PortfolioEntry | null>(null);
   const [imgErrors, setImgErrors] = useState<Record<string, boolean>>({});
 
   useEffect(() => {
@@ -26,67 +29,69 @@ export function PortfolioShowcase({ onBookStyle }: { onBookStyle?: () => void })
     return () => window.removeEventListener('keydown', onKey);
   }, [selected]);
 
-  const items = BUSINESS_CONFIG.portfolioItems;
+  const categories = cms.portfolioCategories.length > 0 ? cms.portfolioCategories : ['Main'];
+  const items = cms.portfolioItems.map((item) => ({
+    ...item,
+    category: item.category?.trim() || 'Main',
+  }));
+
+  const visibleItems =
+    activeCategory === 'All'
+      ? items
+      : items.filter((i) => i.category === activeCategory);
+
+  const usedCategories = Array.from(new Set(items.map((i) => i.category)));
+  const filterTabs = categories.filter((c) => usedCategories.includes(c));
 
   return (
     <>
-      <div className="grid grid-cols-1 gap-5 sm:grid-cols-2 lg:grid-cols-12 lg:items-stretch">
-        {/* Column 1: Fine-Line Florals */}
-        <article className="lg:col-span-4">
-          <button
-            type="button"
-            onClick={() => setSelected(items[0])}
-            className="group relative block h-full min-h-[380px] w-full overflow-hidden border border-[#D4A857]/25 bg-[#0B1F3D] text-left transition-colors hover:border-[#EED084]/70"
-          >
-            {!imgErrors[items[0].id] ? (
-              <img
-                src={items[0].image}
-                alt={items[0].alt}
-                width={600}
-                height={800}
-                loading="lazy"
-                referrerPolicy="no-referrer"
-                onError={() => setImgErrors((p) => ({ ...p, [items[0].id]: true }))}
-                className="h-full w-full object-cover transition-transform duration-500 ease-out group-hover:scale-[1.03]"
-              />
-            ) : (
-              <div className="flex h-full min-h-[380px] items-center justify-center p-6 text-center font-display text-lg text-[#EED084]">
-                {items[0].title}
-              </div>
-            )}
-            <div className="absolute inset-0 bg-gradient-to-t from-[#06142B]/90 via-[#06142B]/20 to-transparent" />
-            <GoldCornerFrame className="m-2.5" />
-            <div className="absolute inset-x-0 bottom-0 p-5">
-              <h3 className="font-display text-lg font-semibold text-[#F6EFE0]">{items[0].title}</h3>
-              <p className="mt-1 text-xs text-[#C7B897]">
-                {items[0].style} · Artist: {items[0].artist}
-              </p>
-            </div>
-          </button>
-        </article>
+      {filterTabs.length > 1 && (
+        <div className="mb-6 flex flex-wrap gap-2" role="tablist" aria-label="Portfolio Categories">
+          {['All', ...filterTabs].map((cat) => (
+            <button
+              key={cat}
+              type="button"
+              role="tab"
+              aria-selected={activeCategory === cat}
+              onClick={() => setActiveCategory(cat)}
+              className={`rounded-sm border px-3.5 py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
+                activeCategory === cat
+                  ? 'border-[#EED084] bg-[#D4A857]/20 text-[#EED084]'
+                  : 'border-[#D4A857]/25 bg-[#0B1F3D]/60 text-[#C7B897] hover:text-[#F6EFE0]'
+              }`}
+            >
+              {cat}
+            </button>
+          ))}
+        </div>
+      )}
 
-        {/* Column 2: Mandala + Ornamental Stacked */}
-        <div className="grid grid-cols-1 gap-5 lg:col-span-4 lg:grid-rows-2">
-          {[items[1], items[2]].map((item) => (
+      {visibleItems.length === 0 ? (
+        <div className="border border-[#D4A857]/20 bg-[#0B1F3D]/60 px-6 py-12 text-center text-sm text-[#C7B897]">
+          No portfolio pieces in this category yet.
+        </div>
+      ) : (
+        <div className="grid grid-cols-1 gap-5 sm:grid-cols-2 lg:grid-cols-4">
+          {visibleItems.map((item) => (
             <article key={item.id}>
               <button
                 type="button"
                 onClick={() => setSelected(item)}
-                className="group relative block h-full min-h-[220px] w-full overflow-hidden border border-[#D4A857]/25 bg-[#0B1F3D] text-left transition-colors hover:border-[#EED084]/70"
+                className="group relative block h-[340px] w-full overflow-hidden border border-[#D4A857]/25 bg-[#0B1F3D] text-left transition-colors hover:border-[#EED084]/70"
               >
                 {!imgErrors[item.id] ? (
                   <img
-                    src={item.image}
+                    src={item.imageUrl}
                     alt={item.alt}
                     width={600}
-                    height={500}
+                    height={800}
                     loading="lazy"
                     referrerPolicy="no-referrer"
                     onError={() => setImgErrors((p) => ({ ...p, [item.id]: true }))}
-                    className="h-full w-full object-cover object-center transition-transform duration-500 ease-out group-hover:scale-[1.03]"
+                    className="h-full w-full object-cover transition-transform duration-500 ease-out group-hover:scale-[1.03]"
                   />
                 ) : (
-                  <div className="flex h-full min-h-[220px] items-center justify-center p-6 text-center font-display text-lg text-[#EED084]">
+                  <div className="flex h-full items-center justify-center p-6 text-center font-display text-lg text-[#EED084]">
                     {item.title}
                   </div>
                 )}
@@ -95,50 +100,16 @@ export function PortfolioShowcase({ onBookStyle }: { onBookStyle?: () => void })
                 <div className="absolute inset-x-0 bottom-0 p-4">
                   <h3 className="font-display text-base font-semibold text-[#F6EFE0]">{item.title}</h3>
                   <p className="mt-0.5 text-xs text-[#C7B897]">
-                    {item.style} · Artist: {item.artist}
+                    {item.category} · Artist: {item.artist}
                   </p>
                 </div>
               </button>
             </article>
           ))}
         </div>
+      )}
 
-        {/* Column 3: Geometric Abstract */}
-        <article className="lg:col-span-4">
-          <button
-            type="button"
-            onClick={() => setSelected(items[3])}
-            className="group relative block h-full min-h-[380px] w-full overflow-hidden border border-[#D4A857]/25 bg-[#0B1F3D] text-left transition-colors hover:border-[#EED084]/70"
-          >
-            {!imgErrors[items[3].id] ? (
-              <img
-                src={items[3].image}
-                alt={items[3].alt}
-                width={600}
-                height={800}
-                loading="lazy"
-                referrerPolicy="no-referrer"
-                onError={() => setImgErrors((p) => ({ ...p, [items[3].id]: true }))}
-                className="h-full w-full object-cover transition-transform duration-500 ease-out group-hover:scale-[1.03]"
-              />
-            ) : (
-              <div className="flex h-full min-h-[380px] items-center justify-center p-6 text-center font-display text-lg text-[#EED084]">
-                {items[3].title}
-              </div>
-            )}
-            <div className="absolute inset-0 bg-gradient-to-t from-[#06142B]/90 via-[#06142B]/20 to-transparent" />
-            <GoldCornerFrame className="m-2.5" />
-            <div className="absolute inset-x-0 bottom-0 p-5">
-              <h3 className="font-display text-lg font-semibold text-[#F6EFE0]">{items[3].title}</h3>
-              <p className="mt-1 text-xs text-[#C7B897]">
-                {items[3].style} · Artist: {items[3].artist}
-              </p>
-            </div>
-          </button>
-        </article>
-      </div>
-
-      {/* Unobstructed Fullscreen Lightbox */}
+      {/* Fullscreen Lightbox */}
       {selected && (
         <div
           role="dialog"
@@ -163,7 +134,7 @@ export function PortfolioShowcase({ onBookStyle }: { onBookStyle?: () => void })
 
             <div className="md:col-span-7">
               <img
-                src={selected.image}
+                src={selected.imageUrl}
                 alt={selected.alt}
                 referrerPolicy="no-referrer"
                 className="h-full max-h-[70vh] w-full object-cover"
@@ -173,7 +144,7 @@ export function PortfolioShowcase({ onBookStyle }: { onBookStyle?: () => void })
             <div className="flex flex-col justify-between p-6 sm:p-8 md:col-span-5">
               <div>
                 <p className="text-xs font-medium tracking-[0.14em] text-[#D4A857]">
-                  {selected.style.toUpperCase()}
+                  {(selected.category || 'Main').toUpperCase()}
                 </p>
                 <h3 className="mt-2 font-display text-2xl font-semibold text-[#F6EFE0]">
                   {selected.title}

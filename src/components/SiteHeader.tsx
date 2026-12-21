@@ -1,8 +1,8 @@
 import { useState } from 'react';
-import { Menu, X } from 'lucide-react';
+import { Menu, User, X } from 'lucide-react';
 import { BUSINESS_CONFIG } from '../config/business.ts';
+import { useClientAuth } from '../context/ClientAuthContext.tsx';
 import { Link, useRouter } from '../lib/router.tsx';
-import { MonogramIcon } from './MonogramIcon.tsx';
 
 interface SiteHeaderProps {
   onOpenBooking: () => void;
@@ -10,31 +10,38 @@ interface SiteHeaderProps {
 
 const NAV_LINKS = [
   { to: '/about', label: 'About' },
-  { to: '/styles', label: 'Styles' },
   { to: '/aftercare', label: 'Aftercare' },
+  { to: '/healing-timeline', label: 'Healing' },
   { to: '/faq', label: 'FAQ' },
   { to: '/admin', label: 'Admin' },
 ] as const;
 
 export function SiteHeader({ onOpenBooking }: SiteHeaderProps) {
   const { pathname } = useRouter();
+  const { client } = useClientAuth();
   const [menuOpen, setMenuOpen] = useState(false);
 
   return (
     <header className="sticky top-0 z-30 border-b border-[#D4A857]/20 bg-[#06142B]/90 backdrop-blur-md">
       <div className="mx-auto flex h-16 max-w-7xl items-center justify-between gap-8 px-4 sm:px-6 lg:px-8">
-        {/* Zone 1: Brand Mark */}
+        {/* Zone 1: Brand Mark using original RainSmiles Ink logo */}
         <Link
           to="/"
           className="flex items-center gap-2.5 whitespace-nowrap shrink-0 focus-visible:outline-[#EED084]"
         >
-          <MonogramIcon className="h-7 w-7 shrink-0" />
+          <img
+            src="/assets/aistudio/rainsmiles-ink-transparent-logo_b5134694.png"
+            alt={`${BUSINESS_CONFIG.brandName} logo`}
+            width={1024}
+            height={1024}
+            className="h-11 w-11 shrink-0 object-contain"
+          />
           <span className="font-display text-base font-semibold tracking-[0.14em] text-[#EED084] sm:text-lg">
             {BUSINESS_CONFIG.brandName.toUpperCase()}
           </span>
         </Link>
 
-        {/* Zone 2: 5 concise single-line nav links */}
+        {/* Zone 2: 5 concise single-line nav links (/styles removed) */}
         <nav aria-label="Primary Navigation" className="hidden items-center gap-7 md:flex">
           {NAV_LINKS.map((link) => {
             const active =
@@ -55,8 +62,19 @@ export function SiteHeader({ onOpenBooking }: SiteHeaderProps) {
           })}
         </nav>
 
-        {/* Zone 3: 1 Primary Action */}
+        {/* Zone 3: Account + 1 Primary Action */}
         <div className="flex items-center gap-3 shrink-0">
+          <Link
+            to="/account"
+            className={`hidden items-center gap-1.5 text-xs font-medium whitespace-nowrap shrink-0 transition-colors sm:inline-flex ${
+              pathname === '/account'
+                ? 'text-[#EED084]'
+                : 'text-[#C7B897] hover:text-[#F6EFE0]'
+            }`}
+          >
+            <User className="h-3.5 w-3.5" aria-hidden="true" />
+            {client ? client.firstName : 'Account'}
+          </Link>
           <button
             type="button"
             onClick={onOpenBooking}
@@ -92,11 +110,11 @@ export function SiteHeader({ onOpenBooking }: SiteHeaderProps) {
               </Link>
             ))}
             <Link
-              to="/healing-timeline"
+              to="/account"
               onClick={() => setMenuOpen(false)}
-              className="block py-2.5 text-sm font-medium text-[#F6EFE0] hover:text-[#EED084]"
+              className="block py-2.5 text-sm font-medium text-[#EED084] hover:text-[#F6EFE0]"
             >
-              Healing Timeline
+              {client ? `My Account (${client.firstName})` : 'Client Account'}
             </Link>
             <button
               type="button"

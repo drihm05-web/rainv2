@@ -1,4 +1,5 @@
 import { BUSINESS_CONFIG } from '../src/config/business.ts';
+import type { CmsContent } from '../src/types/cms.ts';
 import type { GoogleBusinessProfileData } from '../src/types/studio.ts';
 
 interface RouteMeta {
@@ -27,7 +28,6 @@ function buildNavHtml(): string {
         <a href="/" class="font-display text-lg font-semibold tracking-wider text-[#EED084]">${escapeHtml(BUSINESS_CONFIG.brandName)}</a>
         <nav aria-label="Primary Navigation">
           <a href="/about">About</a>
-          <a href="/styles">Styles</a>
           <a href="/aftercare">Aftercare</a>
           <a href="/healing-timeline">Healing Timeline</a>
           <a href="/faq">FAQ</a>
@@ -46,7 +46,6 @@ function buildFooterHtml(): string {
         <a href="/about">About</a>
         <a href="/aftercare">Aftercare</a>
         <a href="/healing-timeline">Healing Timeline</a>
-        <a href="/styles">Styles</a>
         <a href="/faq">FAQ</a>
         <a href="/privacy-policy">Privacy Policy</a>
         <a href="/terms">Terms</a>
@@ -151,29 +150,6 @@ export function getRouteMeta(pathname: string): RouteMeta {
         `,
       };
 
-    case '/styles':
-      return {
-        title: 'Tattoo Styles & Specialties | RainSmiles Ink',
-        description:
-          'Explore story-driven custom tattoos, fine-line botanical florals, mandala geometry, and ornamental blackwork crafted at RainSmiles Ink in Midrand.',
-        robots: 'index, follow',
-        canonicalPath: '/styles',
-        heading: 'Tattoo Styles & Specialties',
-        bodyHtml: `
-          <article>
-            <h1>Tattoo Styles &amp; Specialties</h1>
-            <ul>
-              ${BUSINESS_CONFIG.tattooStyles
-                .map(
-                  (s) =>
-                    `<li><h2>${escapeHtml(s.name)}</h2><p>${escapeHtml(s.summary)}</p><p>Estimated session: ${escapeHtml(s.sessionEstimate)} · Deposit: R${s.depositZar}</p></li>`
-                )
-                .join('')}
-            </ul>
-          </article>
-        `,
-      };
-
     case '/faq':
       return {
         title: 'Frequently Asked Questions | RainSmiles Ink',
@@ -233,11 +209,33 @@ export function getRouteMeta(pathname: string): RouteMeta {
         `,
       };
 
+    case '/track':
+      return {
+        title: 'Track Your Booking & Quote | RainSmiles Ink',
+        description:
+          'View your RainSmiles Ink tattoo quotation, accept or decline, and upload your 50% manual EFT proof of payment using your Tattoo-XXXXXX reference.',
+        robots: 'noindex, nofollow',
+        canonicalPath: '/track',
+        heading: 'Track Your Booking & Quote',
+        bodyHtml: `<main><h1>Track Your Booking &amp; Quote</h1><p>Enter your Tattoo-XXXXXX reference number to review your quotation, accept your quote, or upload proof of payment for your 50% manual EFT deposit.</p></main>`,
+      };
+
+    case '/account':
+      return {
+        title: 'Client Account | RainSmiles Ink',
+        description:
+          'View your RainSmiles Ink tattoo quote requests, accept or decline quotations, upload EFT payments, and review disclosure forms.',
+        robots: 'noindex, nofollow',
+        canonicalPath: '/account',
+        heading: 'Client Account',
+        bodyHtml: `<main><h1>Client Account</h1><p>Sign in or create an account to track your Tattoo-XXXXXX references, quotations, payments, and disclosure forms.</p></main>`,
+      };
+
     case '/admin':
     case '/admin/login':
       return {
         title: 'Studio Admin Portal | RainSmiles Ink',
-        description: 'Protected studio workspace for manual EFT verification and booking management.',
+        description: 'Protected studio workspace for quotations, deposit verification, and booking management.',
         robots: 'noindex, nofollow',
         canonicalPath: cleanPath,
         heading: 'Studio Admin Portal',
@@ -259,7 +257,8 @@ export function getRouteMeta(pathname: string): RouteMeta {
 export function buildJsonLd(
   meta: RouteMeta,
   baseUrl: string,
-  profile: GoogleBusinessProfileData | null
+  profile: GoogleBusinessProfileData | null,
+  cms?: CmsContent | null
 ): string {
   const localBusiness: Record<string, unknown> = {
     '@context': 'https://schema.org',
@@ -308,10 +307,11 @@ export function buildJsonLd(
   ];
 
   if (meta.faqJsonLd) {
+    const liveFaq = cms?.faqItems && cms.faqItems.length > 0 ? cms.faqItems : BUSINESS_CONFIG.faqItems;
     const faqSchema = {
       '@context': 'https://schema.org',
       '@type': 'FAQPage',
-      mainEntity: BUSINESS_CONFIG.faqItems.map((item) => ({
+      mainEntity: liveFaq.map((item) => ({
         '@type': 'Question',
         name: item.question,
         acceptedAnswer: {
@@ -330,11 +330,12 @@ export function injectSsrHtml(
   template: string,
   pathname: string,
   baseUrl: string,
-  profile: GoogleBusinessProfileData | null
+  profile: GoogleBusinessProfileData | null,
+  cms?: CmsContent | null
 ): string {
   const meta = getRouteMeta(pathname);
   const canonicalUrl = `${baseUrl.replace(/\/+$/, '')}${meta.canonicalPath}`;
-  const jsonLd = buildJsonLd(meta, baseUrl.replace(/\/+$/, ''), profile);
+  const jsonLd = buildJsonLd(meta, baseUrl.replace(/\/+$/, ''), profile, cms);
   const bodyContent = `${buildNavHtml()}<main>${meta.bodyHtml}</main>${buildFooterHtml()}`;
 
   return template
@@ -404,7 +405,6 @@ export function buildSitemapXml(baseUrl: string): string {
   const paths = [
     { path: '/', priority: '1.0', changefreq: 'weekly' },
     { path: '/about', priority: '0.9', changefreq: 'monthly' },
-    { path: '/styles', priority: '0.8', changefreq: 'monthly' },
     { path: '/aftercare', priority: '0.8', changefreq: 'monthly' },
     { path: '/healing-timeline', priority: '0.8', changefreq: 'monthly' },
     { path: '/faq', priority: '0.7', changefreq: 'monthly' },

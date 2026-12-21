@@ -1,17 +1,19 @@
 import { useState } from 'react';
 import { ChevronDown } from 'lucide-react';
 import { BUSINESS_CONFIG } from '../config/business.ts';
+import { useCms } from '../context/CmsContext.tsx';
 import { AdSlot } from '../components/AdSlot.tsx';
 
 export function FaqPage({ onOpenBooking }: { onOpenBooking: () => void }) {
+  const { cms } = useCms();
   const [openIndex, setOpenIndex] = useState<number | null>(0);
-  const categories = Array.from(new Set(BUSINESS_CONFIG.faqItems.map((i) => i.category)));
+  const categories = Array.from(new Set(cms.faqItems.map((i) => i.category)));
   const [activeCat, setActiveCat] = useState<string>('All');
 
   const filtered =
     activeCat === 'All'
-      ? BUSINESS_CONFIG.faqItems
-      : BUSINESS_CONFIG.faqItems.filter((i) => i.category === activeCat);
+      ? cms.faqItems
+      : cms.faqItems.filter((i) => i.category === activeCat);
 
   return (
     <article className="mx-auto max-w-4xl px-4 py-14 sm:px-6 lg:px-8 lg:py-20">
@@ -27,35 +29,35 @@ export function FaqPage({ onOpenBooking }: { onOpenBooking: () => void }) {
         </p>
       </header>
 
-      {/* Interactive Filter Controls */}
-      <div className="mt-8 flex flex-wrap gap-2" role="tablist" aria-label="FAQ Categories">
-        {['All', ...categories].map((cat) => (
-          <button
-            key={cat}
-            type="button"
-            role="tab"
-            aria-selected={activeCat === cat}
-            onClick={() => {
-              setActiveCat(cat);
-              setOpenIndex(0);
-            }}
-            className={`rounded-sm border px-3.5 py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
-              activeCat === cat
-                ? 'border-[#EED084] bg-[#D4A857]/20 text-[#EED084]'
-                : 'border-[#D4A857]/25 bg-[#0B1F3D]/60 text-[#C7B897] hover:text-[#F6EFE0]'
-            }`}
-          >
-            {cat}
-          </button>
-        ))}
-      </div>
+      {categories.length > 1 && (
+        <div className="mt-8 flex flex-wrap gap-2" role="tablist" aria-label="FAQ Categories">
+          {['All', ...categories].map((cat) => (
+            <button
+              key={cat}
+              type="button"
+              role="tab"
+              aria-selected={activeCat === cat}
+              onClick={() => {
+                setActiveCat(cat);
+                setOpenIndex(0);
+              }}
+              className={`rounded-sm border px-3.5 py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
+                activeCat === cat
+                  ? 'border-[#EED084] bg-[#D4A857]/20 text-[#EED084]'
+                  : 'border-[#D4A857]/25 bg-[#0B1F3D]/60 text-[#C7B897] hover:text-[#F6EFE0]'
+              }`}
+            >
+              {cat}
+            </button>
+          ))}
+        </div>
+      )}
 
-      {/* Accordion */}
       <div className="mt-8 divide-y divide-[#D4A857]/20 border-y border-[#D4A857]/20">
         {filtered.map((item, idx) => {
           const isOpen = openIndex === idx;
           return (
-            <div key={item.question}>
+            <div key={item.id}>
               <button
                 type="button"
                 aria-expanded={isOpen}
@@ -85,7 +87,7 @@ export function FaqPage({ onOpenBooking }: { onOpenBooking: () => void }) {
         })}
       </div>
 
-      <AdSlot slotName="faq-editorial" format="horizontal" />
+      <AdSlot placement="faq" slotName="faq-editorial" format="horizontal" />
 
       <div className="mt-8 border border-[#D4A857]/25 bg-[#0B1F3D]/70 p-6 text-center">
         <p className="text-sm text-[#F6EFE0]">Ready to reserve your private session in Midrand?</p>
@@ -94,7 +96,7 @@ export function FaqPage({ onOpenBooking }: { onOpenBooking: () => void }) {
           onClick={onOpenBooking}
           className="mt-4 rounded-sm bg-[#D4A857] px-6 py-2.5 text-xs font-semibold tracking-[0.1em] text-[#06142B] hover:bg-[#EED084]"
         >
-          OPEN MANUAL EFT BOOKING
+          REQUEST A QUOTE &amp; BOOK
         </button>
       </div>
     </article>

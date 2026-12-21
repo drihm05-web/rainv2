@@ -1,0 +1,1045 @@
+import { useCallback, useEffect, useState, type ChangeEvent, type FormEvent } from 'react';
+import {
+  CheckCircle2,
+  FileDown,
+  FileSignature,
+  FolderOpen,
+  LogOut,
+  MessageCircle,
+  Printer,
+  ShieldCheck,
+  Upload,
+  User,
+} from 'lucide-react';
+import { BUSINESS_CONFIG } from '../config/business.ts';
+import { useCms } from '../context/CmsContext.tsx';
+import { useClientAuth } from '../context/ClientAuthContext.tsx';
+import {
+  acknowledgeDisclosureForm,
+  fetchClientBookings,
+  respondToQuote,
+  uploadClientSignedDisclosure,
+  uploadDepositProof,
+  uploadFinalBalanceProof,
+} from '../services/bookingApi.ts';
+import type { ClientBookingStatusView, DisclosureFormRecord } from '../types/studio.ts';
+import { QuoteTemplate } from '../components/QuoteTemplate.tsx';
+import { SignatureCanvas } from '../components/SignatureCanvas.tsx';
+import { buildClientWhatsAppHref } from '../components/WhatsAppButton.tsx';
+
+function fileToBase64(file: File): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result || ''));
+    reader.onerror = () => reject(new Error('Could not read file.'));
+    reader.readAsDataURL(file);
+  });
+}
+
+const STATUS_BADGE: Record<string, { label: string; color: string }> = {
+  awaiting_quotation: { label: 'Awaiting Quote', color: 'text-[#38BDF8]' },
+  quoted: { label: 'Quote Ready — Accept / Decline', color: 'text-[#EED084]' },
+  accepted: { label: 'Accepted — Pay 50% Deposit', color: 'text-[#A78BFA]' },
+  declined: { label: 'Quote Declined', color: 'text-[#F43F5E]' },
+  deposit_pending_verification: { label: 'Deposit Pending Verification', color: 'text-[#F59E0B]' },
+  pending_verification: { label: 'Deposit Pending Verification', color: 'text-[#F59E0B]' },
+  confirmed: { label: 'Confirmed — Final Balance Due at Session', color: 'text-[#10B981]' },
+  completed: { label: 'Session Completed & Paid', color: 'text-[#34D399]' },
+  rejected: { label: 'Deposit Rejected — Re-upload POP', color: 'text-[#F43F5E]' },
+  cancelled: { label: 'Cancelled', color: 'text-[#F43F5E]' },
+};
+
+type AccountTab = 'bookings' | 'files' | 'profile';
+
+interface AccountPageProps {
+  onOpenBooking: () => void;
+}
+
+export function AccountPage({ onOpenBooking }: AccountPageProps) {
+  const { cms } = useCms();
+  const { client, loading: authLoading, register, login, logout } = useClientAuth();
+
+  // Auth form state
+  const [authMode, setAuthMode] = useState<'login' | 'register'>('register');
+  const [firstName, setFirstName] = useState('');
+  const [lastName, setLastName] = useState('');
+  const [phone, setPhone] = useState('');
+  const [email, setEmail] = useState('');
+  const [dateOfBirth, setDateOfBirth] = useState('');
+  const [password, setPassword] = useState('');
+  const [popiaConsent, setPopiaConsent] = useState(true);
+  const [authBusy, setAuthBusy] = useState(false);
+
+  // Dashboard state
+  const [activeTab, setActiveTab] = useState<AccountTab>('bookings');
+  const [bookings, setBookings] = useState<ClientBookingStatusView[]>([]);
+  const [disclosures, setDisclosures] = useState<DisclosureFormRecord[]>([]);
+  const [dataLoading, setDataLoading] = useState(false);
+  const [busyRef, setBusyRef] = useState<string | null>(null);
+  const [feedback, setFeedback] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [declineNotes, setDeclineNotes] = useState<Record<string, string>>({});
+
+  // Disclosure signing state (Path A: Digital canvas + attestation)
+  const [sigInputs, setSigInputs] = useState<Record<string, string>>({});
+  const [sigCanvasMap, setSigCanvasMap] = useState<Record<string, string | null>>({});
+  const [attestMap, setAttestMap] = useState<Record<string, boolean>>({});
+  const [signModeMap, setSignModeMap] = useState<Record<string, 'digital' | 'upload'>>({});
+
+  const loadAccountData = useCallback(async () => {
+    if (!client) return;
+    setDataLoading(true);
+    try {
+      const data = await fetchClientBookings();
+      setBookings(data.bookings);
+      setDisclosures(data.disclosures);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to load your account records.');
+    } finally {
+      setDataLoading(false);
+    }
+  }, [client]);
+
+  useEffect(() => {
+    loadAccountData();
+  }, [loadAccountData]);
+
+  const handleAuthSubmit = async (e: FormEvent) => {
+    e.preventDefault();
+    setError(null);
+    if (authMode === 'register' && !popiaConsent) {
+      setError('Please confirm POPIA consent so we can save your profile and booking records.');
+      return;
+    }
+    setAuthBusy(true);
+    try {
+      if (authMode === 'register') {
+        await register({ firstName, lastName, phone, email, dateOfBirth, password });
+      } else {
+        await login(email, password);
+      }
+      setPassword('');
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Authentication failed.');
+    } finally {
+      setAuthBusy(false);
+    }
+  };
+
+  const handleQuoteResponse = async (ref: string, action: 'accept' | 'decline') => {
+    setBusyRef(ref);
+    setError(null);
+    setFeedback(null);
+    try {
+      await respondToQuote(ref, action, declineNotes[ref] || '');
+      setFeedback(
+        action === 'accept'
+          ? `Accepted quote for ${ref}. Banking details and deposit POP upload are now unlocked.`
+          : `Declined quote for ${ref}.`
+      );
+      await loadAccountData();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not update quote response.');
+    } finally {
+      setBusyRef(null);
+    }
+  };
+
+  const handleProofUpload = async (
+    e: ChangeEvent<HTMLInputElement>,
+    ref: string,
+    kind: 'deposit' | 'final'
+  ) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    if (!(BUSINESS_CONFIG.bookingPolicy.allowedMimeTypes as readonly string[]).includes(file.type)) {
+      setError('Only PDF, JPG, or PNG files are accepted.');
+      return;
+    }
+    if (file.size > BUSINESS_CONFIG.bookingPolicy.maxFileSizeBytes) {
+      setError(`File must be ${BUSINESS_CONFIG.bookingPolicy.maxFileSizeLabel} or smaller.`);
+      return;
+    }
+    setBusyRef(ref);
+    setError(null);
+    setFeedback(null);
+    try {
+      const base64Data = await fileToBase64(file);
+      const payload = { name: file.name, mimeType: file.type, base64Data };
+      if (kind === 'deposit') {
+        await uploadDepositProof(ref, payload);
+        setFeedback(`Deposit proof of payment uploaded for ${ref}. Pending studio verification.`);
+      } else {
+        await uploadFinalBalanceProof(ref, payload);
+        setFeedback(
+          `Final balance proof uploaded under ${ref}. The studio will verify it and mark your session completed.`
+        );
+      }
+      await loadAccountData();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Upload failed.');
+    } finally {
+      setBusyRef(null);
+    }
+  };
+
+  const handleDigitalSign = async (e: FormEvent, disc: DisclosureFormRecord) => {
+    e.preventDefault();
+    if (!client) return;
+    const sigName = (sigInputs[disc.id] ?? `${client.firstName} ${client.lastName}`).trim();
+    const attested = Boolean(attestMap[disc.id]);
+    const canvasDataUrl = sigCanvasMap[disc.id] || null;
+    if (sigName.length < 3) {
+      setError('Please type your full legal name to sign the disclosure form.');
+      return;
+    }
+    if (!canvasDataUrl) {
+      setError('Please draw your signature inside the signature box before submitting.');
+      return;
+    }
+    if (!attested) {
+      setError('Please tick the attestation box confirming you read and agree to the disclosure.');
+      return;
+    }
+    setBusyRef(disc.id);
+    setError(null);
+    setFeedback(null);
+    try {
+      await acknowledgeDisclosureForm(disc.id, {
+        signatureName: sigName,
+        attestedConsent: true,
+        signatureDataUrl: canvasDataUrl,
+      });
+      setFeedback(`Digitally signed "${disc.title}". Your signature record is stored privately.`);
+      await loadAccountData();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not sign disclosure form.');
+    } finally {
+      setBusyRef(null);
+    }
+  };
+
+  const handleSignedFileUpload = async (
+    e: ChangeEvent<HTMLInputElement>,
+    disc: DisclosureFormRecord
+  ) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    if (!(BUSINESS_CONFIG.bookingPolicy.allowedMimeTypes as readonly string[]).includes(file.type)) {
+      setError('Only PDF, JPG, or PNG scans/photos are accepted.');
+      return;
+    }
+    if (file.size > BUSINESS_CONFIG.bookingPolicy.maxFileSizeBytes) {
+      setError(`File must be ${BUSINESS_CONFIG.bookingPolicy.maxFileSizeLabel} or smaller.`);
+      return;
+    }
+    setBusyRef(disc.id);
+    setError(null);
+    setFeedback(null);
+    try {
+      const base64Data = await fileToBase64(file);
+      await uploadClientSignedDisclosure(disc.id, {
+        name: file.name,
+        mimeType: file.type,
+        base64Data,
+      });
+      setFeedback(`Uploaded signed copy of "${disc.title}". Stored securely in your vault.`);
+      await loadAccountData();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Upload failed.');
+    } finally {
+      setBusyRef(null);
+    }
+  };
+
+  if (authLoading) {
+    return (
+      <div className="flex min-h-[60vh] items-center justify-center text-sm text-[#C7B897]">
+        Loading your client account…
+      </div>
+    );
+  }
+
+  if (!client) {
+    return (
+      <article className="mx-auto max-w-lg px-4 py-14 sm:px-6 lg:py-20">
+        <header className="text-center">
+          <p className="text-xs font-medium tracking-[0.18em] text-[#D4A857]">
+            CLIENT PORTAL
+          </p>
+          <h1 className="mt-2 font-display text-3xl font-bold text-[#F6EFE0]">
+            {authMode === 'register' ? 'Create Your Client Account' : 'Sign In to Your Account'}
+          </h1>
+          <p className="mt-2 text-sm text-[#C7B897]">
+            Track every <span className="font-mono text-[#EED084]">Tattoo-XXXXXX</span> reference, review studio quotations, upload EFT payments, and sign disclosure forms in your Files Vault.
+          </p>
+        </header>
+
+        <div className="mt-6 grid grid-cols-2 gap-1 border border-[#D4A857]/25 bg-[#0B1F3D] p-1 text-xs font-semibold">
+          <button
+            type="button"
+            onClick={() => {
+              setAuthMode('register');
+              setError(null);
+            }}
+            className={`rounded-sm py-2 ${
+              authMode === 'register'
+                ? 'bg-[#D4A857] text-[#06142B]'
+                : 'text-[#C7B897] hover:text-[#F6EFE0]'
+            }`}
+          >
+            Create Account
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setAuthMode('login');
+              setError(null);
+            }}
+            className={`rounded-sm py-2 ${
+              authMode === 'login'
+                ? 'bg-[#D4A857] text-[#06142B]'
+                : 'text-[#C7B897] hover:text-[#F6EFE0]'
+            }`}
+          >
+            Sign In
+          </button>
+        </div>
+
+        <form
+          onSubmit={handleAuthSubmit}
+          className="mt-5 space-y-4 border border-[#D4A857]/30 bg-[#0B1F3D]/85 p-6"
+        >
+          {error && (
+            <div
+              role="alert"
+              className="border border-[#F43F5E]/40 bg-[#F43F5E]/10 px-3 py-2 text-xs text-[#F6EFE0]"
+            >
+              {error}
+            </div>
+          )}
+
+          {authMode === 'register' && (
+            <>
+              <div className="grid gap-3 sm:grid-cols-2">
+                <div>
+                  <label htmlFor="acc-fname" className="block text-xs text-[#C7B897]">
+                    First Name *
+                  </label>
+                  <input
+                    id="acc-fname"
+                    type="text"
+                    required
+                    value={firstName}
+                    onChange={(e) => setFirstName(e.target.value)}
+                    className="mt-1 w-full rounded-sm border border-[#D4A857]/30 bg-[#06142B] px-3 py-2 text-sm text-[#F6EFE0]"
+                  />
+                </div>
+                <div>
+                  <label htmlFor="acc-lname" className="block text-xs text-[#C7B897]">
+                    Last Name *
+                  </label>
+                  <input
+                    id="acc-lname"
+                    type="text"
+                    required
+                    value={lastName}
+                    onChange={(e) => setLastName(e.target.value)}
+                    className="mt-1 w-full rounded-sm border border-[#D4A857]/30 bg-[#06142B] px-3 py-2 text-sm text-[#F6EFE0]"
+                  />
+                </div>
+              </div>
+              <div className="grid gap-3 sm:grid-cols-2">
+                <div>
+                  <label htmlFor="acc-phone" className="block text-xs text-[#C7B897]">
+                    Phone / WhatsApp *
+                  </label>
+                  <input
+                    id="acc-phone"
+                    type="tel"
+                    required
+                    value={phone}
+                    onChange={(e) => setPhone(e.target.value)}
+                    placeholder="+27…"
+                    className="mt-1 w-full rounded-sm border border-[#D4A857]/30 bg-[#06142B] px-3 py-2 text-sm text-[#F6EFE0]"
+                  />
+                </div>
+                <div>
+                  <label htmlFor="acc-dob" className="block text-xs text-[#C7B897]">
+                    Date of Birth (18+) *
+                  </label>
+                  <input
+                    id="acc-dob"
+                    type="date"
+                    required
+                    value={dateOfBirth}
+                    onChange={(e) => setDateOfBirth(e.target.value)}
+                    className="mt-1 w-full rounded-sm border border-[#D4A857]/30 bg-[#06142B] px-3 py-2 font-mono text-sm text-[#F6EFE0]"
+                  />
+                </div>
+              </div>
+            </>
+          )}
+
+          <div>
+            <label htmlFor="acc-email" className="block text-xs text-[#C7B897]">
+              Email Address *
+            </label>
+            <input
+              id="acc-email"
+              type="email"
+              required
+              value={email}
+              onChange={(e) => setEmail(e.target.value)}
+              className="mt-1 w-full rounded-sm border border-[#D4A857]/30 bg-[#06142B] px-3 py-2 text-sm text-[#F6EFE0]"
+            />
+          </div>
+
+          <div>
+            <label htmlFor="acc-pw" className="block text-xs text-[#C7B897]">
+              Password {authMode === 'register' ? '(min 8 characters) *' : '*'}
+            </label>
+            <input
+              id="acc-pw"
+              type="password"
+              required
+              minLength={authMode === 'register' ? 8 : 1}
+              value={password}
+              onChange={(e) => setPassword(e.target.value)}
+              className="mt-1 w-full rounded-sm border border-[#D4A857]/30 bg-[#06142B] px-3 py-2 text-sm text-[#F6EFE0]"
+            />
+          </div>
+
+          {authMode === 'register' && (
+            <label className="flex items-start gap-2 text-[11px] leading-relaxed text-[#C7B897]">
+              <input
+                type="checkbox"
+                checked={popiaConsent}
+                onChange={(e) => setPopiaConsent(e.target.checked)}
+                className="mt-0.5 accent-[#D4A857]"
+              />
+              <span>
+                I consent to {BUSINESS_CONFIG.legalName} storing my profile, booking history, and consent documents privately in line with POPIA and the studio Privacy Policy.
+              </span>
+            </label>
+          )}
+
+          <button
+            type="submit"
+            disabled={authBusy}
+            className="w-full rounded-sm bg-[#D4A857] px-5 py-3 text-xs font-semibold tracking-[0.1em] text-[#06142B] hover:bg-[#EED084] disabled:opacity-60"
+          >
+            {authBusy
+              ? 'PLEASE WAIT…'
+              : authMode === 'register'
+                ? 'CREATE ACCOUNT'
+                : 'SIGN IN'}
+          </button>
+        </form>
+      </article>
+    );
+  }
+
+  const pendingDisclosureCount = disclosures.filter((d) => d.status !== 'acknowledged').length;
+
+  return (
+    <article className="mx-auto max-w-5xl px-4 py-12 sm:px-6 lg:px-8 lg:py-16">
+      {/* Header & Profile Bar */}
+      <header className="flex flex-wrap items-start justify-between gap-4 border-b border-[#D4A857]/25 pb-6">
+        <div className="flex items-start gap-3">
+          <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-sm border border-[#D4A857]/40 bg-[#0B1F3D] text-[#EED084]">
+            <User className="h-5 w-5" aria-hidden="true" />
+          </div>
+          <div>
+            <p className="text-xs font-medium tracking-[0.16em] text-[#D4A857]">CLIENT ACCOUNT</p>
+            <h1 className="font-display text-2xl font-bold text-[#F6EFE0] sm:text-3xl">
+              {client.firstName} {client.lastName}
+            </h1>
+            <p className="mt-1 text-xs text-[#C7B897]">
+              {client.email} · {client.phone} · DOB: {client.dateOfBirth}
+            </p>
+          </div>
+        </div>
+        <div className="flex flex-wrap items-center gap-2.5">
+          <button
+            type="button"
+            onClick={onOpenBooking}
+            className="rounded-sm bg-[#D4A857] px-4 py-2 text-xs font-semibold tracking-[0.08em] text-[#06142B] hover:bg-[#EED084]"
+          >
+            REQUEST NEW QUOTE
+          </button>
+          <button
+            type="button"
+            onClick={() => logout()}
+            className="inline-flex items-center gap-1.5 rounded-sm border border-[#D4A857]/35 px-3 py-2 text-xs text-[#F6EFE0] hover:border-[#EED084]"
+          >
+            <LogOut className="h-3.5 w-3.5" aria-hidden="true" />
+            Sign Out
+          </button>
+        </div>
+      </header>
+
+      {/* Account Tabs */}
+      <nav
+        aria-label="Client Account Sections"
+        className="mt-6 flex flex-wrap gap-1 border-b border-[#D4A857]/20"
+      >
+        {[
+          { id: 'bookings' as const, label: `Bookings & Payments (${bookings.length})` },
+          {
+            id: 'files' as const,
+            label: `Files / Documents (${disclosures.length})${pendingDisclosureCount > 0 ? ` · ${pendingDisclosureCount} Action` : ''}`,
+          },
+          { id: 'profile' as const, label: 'Profile & POPIA' },
+        ].map((item) => (
+          <button
+            key={item.id}
+            type="button"
+            onClick={() => setActiveTab(item.id)}
+            className={`border-b-2 px-4 py-2.5 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
+              activeTab === item.id
+                ? 'border-[#D4A857] text-[#EED084]'
+                : 'border-transparent text-[#C7B897] hover:text-[#F6EFE0]'
+            }`}
+          >
+            {item.label}
+          </button>
+        ))}
+      </nav>
+
+      {feedback && (
+        <div className="mt-6 flex items-center gap-2 border border-[#10B981]/40 bg-[#10B981]/10 px-4 py-3 text-xs text-[#F6EFE0]">
+          <CheckCircle2 className="h-4 w-4 shrink-0 text-[#10B981]" aria-hidden="true" />
+          {feedback}
+        </div>
+      )}
+      {error && (
+        <div
+          role="alert"
+          className="mt-6 border border-[#F43F5E]/40 bg-[#F43F5E]/10 px-4 py-3 text-xs text-[#F6EFE0]"
+        >
+          {error}
+        </div>
+      )}
+
+      {/* TAB 1: BOOKINGS & PAYMENTS */}
+      {activeTab === 'bookings' && (
+        <section className="mt-8 space-y-5">
+          {pendingDisclosureCount > 0 && (
+            <div className="flex flex-wrap items-center justify-between gap-3 border border-[#F59E0B]/45 bg-[#F59E0B]/10 p-4 text-xs">
+              <p className="text-[#F6EFE0]">
+                <strong className="text-[#EED084]">
+                  {pendingDisclosureCount} disclosure form{pendingDisclosureCount > 1 ? 's' : ''} awaiting signature.
+                </strong>{' '}
+                Required before tattooing. Sign digitally or upload your printed copy in your Files Vault.
+              </p>
+              <button
+                type="button"
+                onClick={() => setActiveTab('files')}
+                className="rounded-sm bg-[#D4A857] px-3.5 py-1.5 text-[11px] font-semibold text-[#06142B] hover:bg-[#EED084]"
+              >
+                Open Files Vault
+              </button>
+            </div>
+          )}
+
+          {dataLoading ? (
+            <p className="py-10 text-sm text-[#C7B897]">Loading your bookings…</p>
+          ) : bookings.length === 0 ? (
+            <div className="border border-[#D4A857]/25 bg-[#0B1F3D]/70 p-10 text-center">
+              <p className="text-sm text-[#C7B897]">
+                You haven&apos;t submitted a quote request yet.
+              </p>
+              <button
+                type="button"
+                onClick={onOpenBooking}
+                className="mt-4 rounded-sm bg-[#D4A857] px-5 py-2.5 text-xs font-semibold tracking-[0.08em] text-[#06142B] hover:bg-[#EED084]"
+              >
+                REQUEST YOUR FIRST QUOTE
+              </button>
+            </div>
+          ) : (
+            bookings.map((b) => {
+              const meta = STATUS_BADGE[b.status] || { label: b.status, color: 'text-[#C7B897]' };
+              const canPayDeposit =
+                b.quotedTotalZar !== null && (b.status === 'accepted' || b.status === 'rejected');
+              const linkedForms = disclosures.filter(
+                (d) => d.bookingReference.toLowerCase() === b.reference.toLowerCase()
+              );
+              const pendingLinked = linkedForms.some((d) => d.status !== 'acknowledged');
+              const waHref = buildClientWhatsAppHref(
+                cms.studioSettings.whatsappNumber,
+                `Hi RainSmiles Ink! Regarding reference ${b.reference} (${b.slotDate} at ${b.slotTime}).`
+              );
+
+              return (
+                <div
+                  key={b.reference}
+                  className="space-y-5 border border-[#D4A857]/30 bg-[#0B1F3D]/80 p-6"
+                >
+                  <div className="flex flex-wrap items-start justify-between gap-3 border-b border-[#D4A857]/15 pb-4">
+                    <div>
+                      <p className="font-mono text-lg font-semibold text-[#EED084]">{b.reference}</p>
+                      <p className="mt-1 text-xs text-[#C7B897]">
+                        {b.slotDate} at {b.slotTime} · {b.artistName} · {b.placement}
+                      </p>
+                    </div>
+                    <span className={`font-mono text-xs font-semibold uppercase ${meta.color}`}>
+                      {meta.label}
+                    </span>
+                  </div>
+
+                  {pendingLinked && (
+                    <div className="flex flex-wrap items-center justify-between gap-2 border border-[#D4A857]/35 bg-[#06142B] px-3.5 py-2 text-[11px] text-[#EED084]">
+                      <span>Consent &amp; Disclosure form assigned to this booking (required before tattooing).</span>
+                      <button
+                        type="button"
+                        onClick={() => setActiveTab('files')}
+                        className="underline underline-offset-4 hover:text-[#F6EFE0]"
+                      >
+                        Sign / Upload in Files Vault
+                      </button>
+                    </div>
+                  )}
+
+                  {b.rejectionReason && (
+                    <div className="border border-[#F43F5E]/40 bg-[#F43F5E]/10 p-3 text-xs text-[#F6EFE0]">
+                      <strong className="text-[#F43F5E]">Note from studio:</strong> {b.rejectionReason}
+                    </div>
+                  )}
+
+                  {b.quotedTotalZar !== null && (
+                    <QuoteTemplate
+                      compact
+                      reference={b.reference}
+                      clientName={b.clientName}
+                      artistName={b.artistName}
+                      slotDate={b.slotDate}
+                      slotTime={b.slotTime}
+                      placement={b.placement}
+                      quotedTotalZar={b.quotedTotalZar}
+                      depositPercent={b.depositPercent}
+                      depositZar={b.depositZar}
+                      finalBalanceZar={b.finalBalanceZar}
+                      quoteNotes={b.quoteNotes}
+                      quotedAt={b.quotedAt}
+                      businessRegNumber={cms.studioSettings.businessRegNumber}
+                    />
+                  )}
+
+                  {/* Accept / Decline Quote */}
+                  {b.status === 'quoted' && (
+                    <div className="space-y-3 border-t border-[#D4A857]/15 pt-4">
+                      <div className="flex flex-wrap gap-3">
+                        <button
+                          type="button"
+                          disabled={busyRef === b.reference}
+                          onClick={() => handleQuoteResponse(b.reference, 'accept')}
+                          className="rounded-sm bg-[#D4A857] px-5 py-2.5 text-xs font-semibold tracking-[0.08em] text-[#06142B] hover:bg-[#EED084] disabled:opacity-60"
+                        >
+                          ACCEPT QUOTE &amp; UNLOCK EFT DETAILS
+                        </button>
+                        {waHref && (
+                          <a
+                            href={waHref}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="inline-flex items-center gap-2 rounded-sm border border-[#10B981]/50 bg-[#10B981]/10 px-4 py-2.5 text-xs font-semibold text-[#10B981]"
+                          >
+                            <MessageCircle className="h-4 w-4" aria-hidden="true" />
+                            Discuss on WhatsApp
+                          </a>
+                        )}
+                      </div>
+                      <div className="flex flex-wrap gap-2">
+                        <input
+                          type="text"
+                          value={declineNotes[b.reference] || ''}
+                          onChange={(e) =>
+                            setDeclineNotes((prev) => ({ ...prev, [b.reference]: e.target.value }))
+                          }
+                          placeholder="Optional note if declining…"
+                          className="flex-1 rounded-sm border border-[#D4A857]/25 bg-[#06142B] px-3 py-2 text-xs text-[#F6EFE0]"
+                        />
+                        <button
+                          type="button"
+                          disabled={busyRef === b.reference}
+                          onClick={() => handleQuoteResponse(b.reference, 'decline')}
+                          className="rounded-sm border border-[#F43F5E]/50 px-4 py-2 text-xs font-medium text-[#F43F5E]"
+                        >
+                          Decline Quote
+                        </button>
+                      </div>
+                    </div>
+                  )}
+
+                  {/* 50% Deposit Payment (strictly unlocked after quote acceptance) */}
+                  {canPayDeposit && (
+                    <div className="space-y-3 border-t border-[#D4A857]/15 pt-4 text-xs">
+                      <p className="font-semibold text-[#EED084]">
+                        Step 1: Pay {b.depositPercent}% Deposit (R{b.depositZar.toLocaleString('en-ZA')}.00) using reference{' '}
+                        <span className="font-mono">{b.reference}</span>
+                      </p>
+                      <div className="grid gap-1.5 border border-[#D4A857]/25 bg-[#06142B] p-3 text-[#C7B897] sm:grid-cols-2">
+                        <span>Bank: <strong className="text-[#F6EFE0]">{cms.studioSettings.bankName}</strong></span>
+                        <span>Holder: <strong className="text-[#F6EFE0]">{cms.studioSettings.accountHolder}</strong></span>
+                        <span>Account: <strong className="font-mono text-[#F6EFE0]">{cms.studioSettings.accountNumber}</strong></span>
+                        <span>Branch: <strong className="font-mono text-[#F6EFE0]">{cms.studioSettings.branchCode}</strong></span>
+                      </div>
+                      <label className="flex cursor-pointer items-center justify-center gap-2 rounded-sm border border-dashed border-[#D4A857]/55 bg-[#06142B]/70 px-4 py-3 text-xs text-[#EED084] hover:border-[#EED084]">
+                        <Upload className="h-4 w-4" aria-hidden="true" />
+                        {busyRef === b.reference
+                          ? 'Uploading…'
+                          : 'Upload 50% Deposit Proof of Payment (PDF / JPG / PNG)'}
+                        <input
+                          type="file"
+                          accept="application/pdf,image/jpeg,image/png"
+                          disabled={busyRef === b.reference}
+                          onChange={(e) => handleProofUpload(e, b.reference, 'deposit')}
+                          className="sr-only"
+                        />
+                      </label>
+                    </div>
+                  )}
+
+                  {/* Same-reference Final Balance Payment (after deposit verified) */}
+                  {b.status === 'confirmed' && (
+                    <div className="space-y-3 border-t border-[#10B981]/30 pt-4 text-xs">
+                      <p className="font-semibold text-[#10B981]">
+                        Deposit Confirmed — Remaining Balance Under Same Reference ({b.reference}): R
+                        {b.finalBalanceZar.toLocaleString('en-ZA')}.00
+                      </p>
+                      <p className="text-[#C7B897]">
+                        When you attend your session (or settle via EFT), continue paying under{' '}
+                        <strong className="font-mono text-[#EED084]">{b.reference}</strong>. You may pay cash in person or upload your final EFT proof below.
+                      </p>
+                      <div className="grid gap-1.5 border border-[#D4A857]/25 bg-[#06142B] p-3 text-[#C7B897] sm:grid-cols-2">
+                        <span>Bank: <strong className="text-[#F6EFE0]">{cms.studioSettings.bankName}</strong></span>
+                        <span>Holder: <strong className="text-[#F6EFE0]">{cms.studioSettings.accountHolder}</strong></span>
+                        <span>Account: <strong className="font-mono text-[#F6EFE0]">{cms.studioSettings.accountNumber}</strong></span>
+                        <span>Reference: <strong className="font-mono text-[#EED084]">{b.reference}</strong></span>
+                      </div>
+                      {b.hasFinalBalanceReceipt ? (
+                        <p className="text-[#F59E0B]">
+                          Final balance proof received ({b.finalReceiptOriginalName || 'file'}). Waiting for admin verification &amp; session completion.
+                        </p>
+                      ) : (
+                        <label className="flex cursor-pointer items-center justify-center gap-2 rounded-sm border border-dashed border-[#10B981]/55 bg-[#06142B]/70 px-4 py-3 text-xs text-[#10B981] hover:border-[#10B981]">
+                          <Upload className="h-4 w-4" aria-hidden="true" />
+                          {busyRef === b.reference
+                            ? 'Uploading…'
+                            : 'Optional: Upload Final Balance EFT Proof (Same Reference)'}
+                          <input
+                            type="file"
+                            accept="application/pdf,image/jpeg,image/png"
+                            disabled={busyRef === b.reference}
+                            onChange={(e) => handleProofUpload(e, b.reference, 'final')}
+                            className="sr-only"
+                          />
+                        </label>
+                      )}
+                    </div>
+                  )}
+
+                  {b.status === 'completed' && (
+                    <div className="border border-[#10B981]/35 bg-[#10B981]/10 p-3 text-xs text-[#F6EFE0]">
+                      <strong className="text-[#34D399]">Completed &amp; Paid in Full</strong> — Final balance settled via{' '}
+                      <span className="uppercase">{b.finalBalanceMethod || 'EFT'}</span>
+                      {b.finalBalancePaidAt
+                        ? ` on ${new Date(b.finalBalancePaidAt).toLocaleDateString()}.`
+                        : '.'}
+                    </div>
+                  )}
+                </div>
+              );
+            })
+          )}
+        </section>
+      )}
+
+      {/* TAB 2: FILES / DOCUMENTS VAULT */}
+      {activeTab === 'files' && (
+        <section className="mt-8 space-y-5">
+          <div className="flex flex-wrap items-center justify-between gap-3 border border-[#D4A857]/25 bg-[#0B1F3D]/70 p-4 text-xs text-[#C7B897]">
+            <div className="flex items-start gap-2.5">
+              <FolderOpen className="mt-0.5 h-4 w-4 shrink-0 text-[#D4A857]" aria-hidden="true" />
+              <p>
+                Every Disclosure &amp; Consent Form assigned by the studio appears here. You may either <strong className="text-[#F6EFE0]">sign digitally on the website</strong> or <strong className="text-[#F6EFE0]">download/print &amp; upload a signed photo/scan</strong> (or bring the physical signed sheet in person). All uploaded signatures and scans are stored privately.
+              </p>
+            </div>
+            {cms.studioSettings.consentFormUrl && (
+              <a
+                href={cms.studioSettings.consentFormUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex shrink-0 items-center gap-1.5 rounded-sm border border-[#D4A857]/45 px-3 py-1.5 font-semibold text-[#EED084] hover:border-[#EED084]"
+              >
+                <FileDown className="h-3.5 w-3.5" aria-hidden="true" />
+                Download Blank Studio Form
+              </a>
+            )}
+          </div>
+
+          {disclosures.length === 0 ? (
+            <div className="border border-[#D4A857]/25 bg-[#0B1F3D]/60 p-10 text-center text-sm text-[#C7B897]">
+              No disclosure or consent forms have been assigned to your account yet.
+            </div>
+          ) : (
+            <div className="space-y-5">
+              {disclosures.map((disc) => {
+                const mode = signModeMap[disc.id] || 'digital';
+                const typedSig = sigInputs[disc.id] ?? `${client.firstName} ${client.lastName}`;
+                const attested = Boolean(attestMap[disc.id]);
+
+                return (
+                  <div
+                    key={disc.id}
+                    className="space-y-4 border border-[#D4A857]/30 bg-[#0B1F3D]/85 p-5 text-xs"
+                  >
+                    <div className="flex flex-wrap items-start justify-between gap-2 border-b border-[#D4A857]/15 pb-3">
+                      <div>
+                        <p className="flex items-center gap-2 font-display text-base font-semibold text-[#F6EFE0]">
+                          <FileSignature className="h-4 w-4 text-[#D4A857]" aria-hidden="true" />
+                          {disc.title}
+                        </p>
+                        <p className="mt-0.5 font-mono text-[11px] text-[#C7B897]">
+                          Ref: {disc.bookingReference} · Sent {new Date(disc.sentAt).toLocaleDateString()}
+                          {disc.requiresBeforeSession !== false
+                            ? ' · Required before tattooing'
+                            : ''}
+                        </p>
+                      </div>
+                      <span
+                        className={`font-mono text-[11px] font-semibold uppercase ${
+                          disc.status === 'acknowledged' ? 'text-[#34D399]' : 'text-[#F59E0B]'
+                        }`}
+                      >
+                        {disc.status === 'acknowledged'
+                          ? disc.completionMethod === 'printed_upload'
+                            ? 'Completed (Uploaded Copy)'
+                            : 'Signed Digitally'
+                          : 'Action Required'}
+                      </span>
+                    </div>
+
+                    <p className="whitespace-pre-line leading-relaxed text-[#C7B897]">
+                      {disc.instructions}
+                    </p>
+
+                    <div className="flex flex-wrap items-center gap-3">
+                      {disc.fileUrl && (
+                        <a
+                          href={disc.fileUrl}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="inline-flex items-center gap-1.5 rounded-sm border border-[#D4A857]/40 bg-[#06142B] px-3 py-1.5 text-[#EED084] hover:border-[#EED084]"
+                        >
+                          <FileDown className="h-3.5 w-3.5" aria-hidden="true" />
+                          Download Blank PDF ({disc.fileName || 'Consent Form'})
+                        </a>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => window.print()}
+                        className="inline-flex items-center gap-1.5 rounded-sm border border-[#D4A857]/25 px-3 py-1.5 text-[#C7B897] hover:text-[#F6EFE0]"
+                      >
+                        <Printer className="h-3.5 w-3.5" aria-hidden="true" />
+                        Print Form Details
+                      </button>
+                    </div>
+
+                    {disc.status === 'acknowledged' ? (
+                      <div className="space-y-2 border-t border-[#10B981]/30 pt-3 text-[#C7B897]">
+                        <p className="font-medium text-[#34D399]">
+                          {disc.completionMethod === 'printed_upload'
+                            ? 'Signed printed copy received and stored securely.'
+                            : `Digitally signed as "${disc.signatureName || 'Client'}".`}{' '}
+                          {disc.acknowledgedAt
+                            ? `(${new Date(disc.acknowledgedAt).toLocaleString()})`
+                            : ''}
+                        </p>
+                        <div className="flex flex-wrap gap-3">
+                          {disc.signatureSignedUrl && (
+                            <a
+                              href={disc.signatureSignedUrl}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="inline-flex items-center gap-1 text-[#EED084] underline underline-offset-4"
+                            >
+                              View Saved Signature (5-min link)
+                            </a>
+                          )}
+                          {disc.signedDocumentUrl && (
+                            <a
+                              href={disc.signedDocumentUrl}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="inline-flex items-center gap-1 text-[#EED084] underline underline-offset-4"
+                            >
+                              View Uploaded Signed Copy (5-min link)
+                            </a>
+                          )}
+                        </div>
+                      </div>
+                    ) : (
+                      <div className="space-y-4 border-t border-[#D4A857]/15 pt-4">
+                        {/* Completion Method Selector */}
+                        <div className="grid grid-cols-2 gap-1.5 bg-[#06142B] p-1">
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setSignModeMap((prev) => ({ ...prev, [disc.id]: 'digital' }))
+                            }
+                            className={`rounded-sm py-2 text-[11px] font-semibold ${
+                              mode === 'digital'
+                                ? 'bg-[#D4A857] text-[#06142B]'
+                                : 'text-[#C7B897] hover:text-[#F6EFE0]'
+                            }`}
+                          >
+                            Path A: Sign Digitally Here
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setSignModeMap((prev) => ({ ...prev, [disc.id]: 'upload' }))
+                            }
+                            className={`rounded-sm py-2 text-[11px] font-semibold ${
+                              mode === 'upload'
+                                ? 'bg-[#D4A857] text-[#06142B]'
+                                : 'text-[#C7B897] hover:text-[#F6EFE0]'
+                            }`}
+                          >
+                            Path B: Upload Signed Scan / Photo
+                          </button>
+                        </div>
+
+                        {mode === 'digital' ? (
+                          <form onSubmit={(e) => handleDigitalSign(e, disc)} className="space-y-3">
+                            <SignatureCanvas
+                              disabled={busyRef === disc.id}
+                              onChange={(dataUrl) =>
+                                setSigCanvasMap((prev) => ({ ...prev, [disc.id]: dataUrl }))
+                              }
+                            />
+                            <div>
+                              <label
+                                htmlFor={`sig-name-${disc.id}`}
+                                className="block text-[11px] text-[#C7B897]"
+                              >
+                                Typed Full Legal Name (Electronic Attestation) *
+                              </label>
+                              <input
+                                id={`sig-name-${disc.id}`}
+                                type="text"
+                                required
+                                value={typedSig}
+                                onChange={(e) =>
+                                  setSigInputs((prev) => ({ ...prev, [disc.id]: e.target.value }))
+                                }
+                                placeholder="Full legal name"
+                                className="mt-1 w-full rounded-sm border border-[#D4A857]/35 bg-[#06142B] px-3 py-2 text-xs text-[#F6EFE0]"
+                              />
+                            </div>
+                            <label className="flex items-start gap-2 text-[11px] text-[#C7B897]">
+                              <input
+                                type="checkbox"
+                                checked={attested}
+                                onChange={(e) =>
+                                  setAttestMap((prev) => ({ ...prev, [disc.id]: e.target.checked }))
+                                }
+                                className="mt-0.5 accent-[#D4A857]"
+                              />
+                              <span>
+                                I confirm I am 18+, have read the disclosure instructions carefully, and agree that this digital signature, typed name, timestamp, IP, and browser audit record represent my consent.
+                              </span>
+                            </label>
+                            <button
+                              type="submit"
+                              disabled={busyRef === disc.id}
+                              className="w-full rounded-sm bg-[#D4A857] px-5 py-2.5 text-xs font-semibold tracking-[0.06em] text-[#06142B] hover:bg-[#EED084] disabled:opacity-60"
+                            >
+                              {busyRef === disc.id ? 'SAVING SIGNATURE…' : 'SUBMIT DIGITAL SIGNATURE'}
+                            </button>
+                          </form>
+                        ) : (
+                          <div className="space-y-2.5">
+                            <p className="text-[11px] text-[#C7B897]">
+                              Download and print the blank form above, sign it by hand, and upload a clear PDF scan or phone photo (JPG/PNG, max 5 MB). Alternatively, bring the signed paper sheet to your appointment and staff will record it.
+                            </p>
+                            <label className="flex cursor-pointer items-center justify-center gap-2 rounded-sm border border-dashed border-[#D4A857]/55 bg-[#06142B]/70 px-4 py-4 text-xs text-[#EED084] hover:border-[#EED084]">
+                              <Upload className="h-4 w-4" aria-hidden="true" />
+                              {busyRef === disc.id
+                                ? 'Uploading signed copy…'
+                                : 'Upload Signed Form Scan / Phone Photo (PDF / JPG / PNG)'}
+                              <input
+                                type="file"
+                                accept="application/pdf,image/jpeg,image/png"
+                                disabled={busyRef === disc.id}
+                                onChange={(e) => handleSignedFileUpload(e, disc)}
+                                className="sr-only"
+                              />
+                            </label>
+                          </div>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </section>
+      )}
+
+      {/* TAB 3: PROFILE & POPIA */}
+      {activeTab === 'profile' && (
+        <section className="mt-8 border border-[#D4A857]/25 bg-[#0B1F3D]/80 p-6">
+          <div className="flex items-center gap-2 text-[#EED084]">
+            <ShieldCheck className="h-4 w-4" aria-hidden="true" />
+            <h2 className="font-display text-lg font-semibold">Saved Client Profile</h2>
+          </div>
+          <dl className="mt-5 grid gap-4 text-xs sm:grid-cols-2">
+            <div>
+              <dt className="text-[#C7B897]">First Name</dt>
+              <dd className="mt-1 font-medium text-[#F6EFE0]">{client.firstName}</dd>
+            </div>
+            <div>
+              <dt className="text-[#C7B897]">Last Name</dt>
+              <dd className="mt-1 font-medium text-[#F6EFE0]">{client.lastName}</dd>
+            </div>
+            <div>
+              <dt className="text-[#C7B897]">Email Address</dt>
+              <dd className="mt-1 font-medium text-[#F6EFE0]">{client.email}</dd>
+            </div>
+            <div>
+              <dt className="text-[#C7B897]">Phone / WhatsApp</dt>
+              <dd className="mt-1 font-medium text-[#F6EFE0]">{client.phone}</dd>
+            </div>
+            <div>
+              <dt className="text-[#C7B897]">Date of Birth (18+ verified)</dt>
+              <dd className="mt-1 font-mono text-[#F6EFE0]">{client.dateOfBirth}</dd>
+            </div>
+            <div>
+              <dt className="text-[#C7B897]">Account Created</dt>
+              <dd className="mt-1 font-mono text-[#F6EFE0]">
+                {new Date(client.createdAt).toLocaleDateString()}
+              </dd>
+            </div>
+          </dl>
+          <p className="mt-6 border-t border-[#D4A857]/15 pt-4 text-[11px] leading-relaxed text-[#C7B897]">
+            Protected under POPIA: your personal profile, uploaded reference designs, proof-of-payment receipts, and signed disclosure forms are kept strictly private and accessed only through authenticated sessions with short-lived signed links. To request a correction or deletion, email{' '}
+            <a
+              href={`mailto:${BUSINESS_CONFIG.contact.privacyEmail}`}
+              className="text-[#EED084] underline underline-offset-4"
+            >
+              {BUSINESS_CONFIG.contact.privacyEmail}
+            </a>
+            .
+          </p>
+        </section>
+      )}
+    </article>
+  );
+}
