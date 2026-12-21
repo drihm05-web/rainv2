@@ -3,7 +3,6 @@ import { BUSINESS_CONFIG, resolveFastImageSrc } from '../config/business.ts';
 import { useCms } from '../context/CmsContext.tsx';
 import { Link } from '../lib/router.tsx';
 import { AdSlot } from '../components/AdSlot.tsx';
-import { HealingViewer3DCard } from '../components/HealingViewer3DCard.tsx';
 
 const CARE_SECTIONS = [
   {
@@ -65,10 +64,6 @@ export function AftercarePage({ onOpenBooking }: { onOpenBooking: () => void }) 
             <p className="mt-3 text-[15px] leading-[1.75] text-[#C7B897]">{item.body}</p>
           </section>
         ))}
-
-        <div className="-mx-4 sm:-mx-6 lg:-mx-8">
-          <HealingViewer3DCard compact />
-        </div>
 
         {/* Admin-Managed Healed Tattoos Gallery */}
         {cms.healedGallery.length > 0 && (
