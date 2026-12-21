@@ -1976,10 +1976,14 @@ function parseDataUri(dataUri?: string | null): { mime: string; bytes: Uint8Arra
 
 function externalizeCmsMedia(cms: CmsContent): CmsContent {
   const extForMime = (dataUri?: string | null) => {
-    if (!dataUri) return '.webp';
+    if (!dataUri) return '.jpg';
     if (dataUri.startsWith('data:video/webm')) return '.webm';
     if (dataUri.startsWith('data:video/mp4')) return '.mp4';
-    return '.webp';
+    if (dataUri.startsWith('data:image/png')) return '.png';
+    if (dataUri.startsWith('data:image/jpeg') || dataUri.startsWith('data:image/jpg')) return '.jpg';
+    if (dataUri.startsWith('data:image/webp')) return '.webp';
+    if (dataUri.startsWith('data:image/svg+xml')) return '.svg';
+    return '.jpg';
   };
 
   return {
