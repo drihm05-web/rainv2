@@ -21,17 +21,33 @@ function escapeHtml(input: string): string {
     .replace(/'/g, '&#39;');
 }
 
+function isSafeAssetSrc(url: string | undefined | null): url is string {
+  if (!url) return false;
+  const trimmed = url.trim();
+  if (!trimmed) return false;
+  if (trimmed.startsWith('/') && !trimmed.startsWith('//')) return true;
+  return /^https?:\/\//i.test(trimmed);
+}
+
 function buildNavHtml(): string {
   return `
-    <header class="border-b border-[#D4A857]/20 bg-[#06142B]">
-      <div class="mx-auto flex max-w-7xl items-center justify-between gap-8 px-6 py-4">
-        <a href="/" class="font-display text-lg font-semibold tracking-wider text-[#EED084]">${escapeHtml(BUSINESS_CONFIG.brandName)}</a>
-        <nav aria-label="Primary Navigation">
+    <header class="rsi-ssr-header">
+      <div class="rsi-ssr-header-in">
+        <a href="/" class="rsi-ssr-brand">
+          <picture>
+            <source srcset="/assets/rainsmiles-logo-44.webp 1x, /assets/rainsmiles-logo-88.webp 2x" type="image/webp" />
+            <img src="/assets/rainsmiles-logo-88.png" alt="${escapeHtml(BUSINESS_CONFIG.brandName)} logo" width="44" height="44" />
+          </picture>
+          <span>${escapeHtml(BUSINESS_CONFIG.brandName)}</span>
+        </a>
+        <nav aria-label="Primary Navigation" class="rsi-ssr-nav">
           <a href="/about">About</a>
           <a href="/aftercare">Aftercare</a>
-          <a href="/healing-timeline">Healing Timeline</a>
+          <a href="/healing-timeline">Healing</a>
           <a href="/faq">FAQ</a>
+          <a href="/admin">Admin</a>
         </nav>
+        <a href="/track" class="rsi-ssr-cta-stub">Book Session</a>
       </div>
     </header>
   `;
@@ -39,26 +55,39 @@ function buildNavHtml(): string {
 
 function buildFooterHtml(): string {
   return `
-    <footer class="border-t border-[#D4A857]/20 bg-[#06142B]">
-      <p>${escapeHtml(BUSINESS_CONFIG.legalName)} · ${escapeHtml(BUSINESS_CONFIG.address.full)}</p>
-      <p>${escapeHtml(BUSINESS_CONFIG.closingMotif)}</p>
-      <nav aria-label="Footer Navigation">
-        <a href="/about">About</a>
-        <a href="/aftercare">Aftercare</a>
-        <a href="/healing-timeline">Healing Timeline</a>
-        <a href="/faq">FAQ</a>
-        <a href="/privacy-policy">Privacy Policy</a>
-        <a href="/terms">Terms</a>
-      </nav>
+    <footer class="rsi-ssr-footer">
+      <div class="rsi-ssr-footer-in">
+        <p>${escapeHtml(BUSINESS_CONFIG.legalName)} · ${escapeHtml(BUSINESS_CONFIG.address.full)}</p>
+        <p>${escapeHtml(BUSINESS_CONFIG.closingMotif)}</p>
+        <nav aria-label="Footer Navigation">
+          <a href="/about">About</a>
+          <a href="/aftercare">Aftercare</a>
+          <a href="/healing-timeline">Healing Timeline</a>
+          <a href="/faq">FAQ</a>
+          <a href="/privacy-policy">Privacy Policy</a>
+          <a href="/terms">Terms</a>
+        </nav>
+      </div>
     </footer>
   `;
 }
 
-export function getRouteMeta(pathname: string): RouteMeta {
+export function getRouteMeta(pathname: string, cms?: CmsContent | null): RouteMeta {
   const cleanPath = pathname === '/' ? '/' : pathname.replace(/\/+$/, '');
 
   switch (cleanPath) {
-    case '/':
+    case '/': {
+      const heroImageRaw =
+        cms?.home?.heroMediaType === 'video'
+          ? cms?.home?.heroPosterUrl
+          : cms?.home?.heroBackgroundUrl;
+      const heroBgHtml = isSafeAssetSrc(heroImageRaw)
+        ? `<img src="${escapeHtml(heroImageRaw.trim())}" alt="RainSmiles tattooing a custom piece inside the private studio in Midrand" width="1600" height="900" loading="eager" decoding="async" referrerpolicy="no-referrer" class="rsi-ssr-hero-bg" />`
+        : '';
+      const heroSubtitle =
+        cms?.home?.heroSubtitle ||
+        `Private custom tattoo studio at ${BUSINESS_CONFIG.address.full} specializing in story-driven tattoos, custom designs, and emotional storytelling through ink.`;
+
       return {
         title: 'RainSmiles Ink (Pty) Ltd | Custom Tattoo Studio, Midrand',
         description:
@@ -67,20 +96,40 @@ export function getRouteMeta(pathname: string): RouteMeta {
         canonicalPath: '/',
         heading: 'RainSmiles Ink',
         bodyHtml: `
-          <article>
-            <h1>RainSmiles Ink</h1>
-            <p>${escapeHtml(BUSINESS_CONFIG.primaryTagline)}</p>
-            <p>Private custom tattoo studio at ${escapeHtml(BUSINESS_CONFIG.address.full)} specializing in story-driven tattoos, custom designs, and emotional storytelling through ink.</p>
+          <section class="rsi-ssr-hero">
+            ${heroBgHtml}
+            <div class="rsi-ssr-hero-scrim" aria-hidden="true"></div>
+            <div class="rsi-ssr-hero-in">
+              <div class="rsi-ssr-hero-copy">
+                <picture>
+                  <source srcset="/assets/rainsmiles-flower-icon-272.webp 1x, /assets/rainsmiles-flower-icon-544.webp 2x" type="image/webp" />
+                  <img src="/assets/rainsmiles-flower-icon.png" alt="${escapeHtml(BUSINESS_CONFIG.brandName)} emblem" width="544" height="393" class="rsi-ssr-emblem" />
+                </picture>
+                <h1 class="rsi-ssr-h1">${escapeHtml(BUSINESS_CONFIG.brandName)}</h1>
+                <div class="rsi-ssr-tagline">
+                  <span class="rsi-ssr-rule" aria-hidden="true"></span>
+                  <p>${escapeHtml(BUSINESS_CONFIG.primaryTagline)}</p>
+                  <span class="rsi-ssr-rule" aria-hidden="true"></span>
+                </div>
+                <p class="rsi-ssr-lead">${escapeHtml(heroSubtitle)}</p>
+                <div class="rsi-ssr-actions">
+                  <a href="/track" class="rsi-ssr-btn-primary">Request a Quote &amp; Book</a>
+                  <a href="/about" class="rsi-ssr-btn-ghost">Our Story</a>
+                </div>
+              </div>
+            </div>
+          </section>
+          <article class="rsi-ssr-section">
             <h2>Specialties</h2>
-            <ul>${BUSINESS_CONFIG.specialties.map((s) => `<li>${escapeHtml(s)}</li>`).join('')}</ul>
+            <ul class="rsi-ssr-grid">${BUSINESS_CONFIG.specialties.map((s) => `<li class="rsi-ssr-card"><h3>${escapeHtml(s)}</h3></li>`).join('')}</ul>
             <h2>Selected Works</h2>
-            <ul>${BUSINESS_CONFIG.portfolioItems.map((p) => `<li><h3>${escapeHtml(p.title)}</h3><p>${escapeHtml(p.story)}</p></li>`).join('')}</ul>
+            <ul class="rsi-ssr-grid">${BUSINESS_CONFIG.portfolioItems.map((p) => `<li class="rsi-ssr-card"><h3>${escapeHtml(p.title)}</h3><p>${escapeHtml(p.story)}</p></li>`).join('')}</ul>
             <h2>Certifications &amp; Hygiene</h2>
-            <ul>${BUSINESS_CONFIG.certifications.map((c) => `<li><strong>${escapeHtml(c.title)}:</strong> ${escapeHtml(c.summary)}</li>`).join('')}</ul>
-            <p>${escapeHtml(BUSINESS_CONFIG.closingMotif)}</p>
+            <ul class="rsi-ssr-grid">${BUSINESS_CONFIG.certifications.map((c) => `<li class="rsi-ssr-card"><p><strong>${escapeHtml(c.title)}:</strong> ${escapeHtml(c.summary)}</p></li>`).join('')}</ul>
           </article>
         `,
       };
+    }
 
     case '/about':
       return {
@@ -342,10 +391,14 @@ export function injectSsrHtml(
   profile: GoogleBusinessProfileData | null,
   cms?: CmsContent | null
 ): string {
-  const meta = getRouteMeta(pathname);
+  const meta = getRouteMeta(pathname, cms);
   const canonicalUrl = `${baseUrl.replace(/\/+$/, '')}${meta.canonicalPath}`;
   const jsonLd = buildJsonLd(meta, baseUrl.replace(/\/+$/, ''), profile, cms);
-  const bodyContent = `${buildNavHtml()}<main>${meta.bodyHtml}</main>${buildFooterHtml()}`;
+  const isHome = meta.canonicalPath === '/';
+  const mainInner = isHome
+    ? meta.bodyHtml
+    : `<div class="rsi-ssr-section">${meta.bodyHtml}</div>`;
+  const bodyContent = `<div class="rsi-ssr">${buildNavHtml()}<main class="rsi-ssr-main">${mainInner}</main>${buildFooterHtml()}</div>`;
   const cmsScriptTag =
     cms && typeof cms === 'object'
       ? `<script id="__rsi_cms_data__" type="application/json">${serializeJsonForScript(cms)}</script>`
@@ -354,47 +407,47 @@ export function injectSsrHtml(
   return template
     .replace(
       /<!--SSR_TITLE-->[\s\S]*?<!--\/SSR_TITLE-->/,
-      escapeHtml(meta.title)
+      () => escapeHtml(meta.title)
     )
     .replace(
       /<!--SSR_DESC-->[\s\S]*?<!--\/SSR_DESC-->/,
-      escapeHtml(meta.description)
+      () => escapeHtml(meta.description)
     )
     .replace(
       /<!--SSR_ROBOTS-->[\s\S]*?<!--\/SSR_ROBOTS-->/,
-      escapeHtml(meta.robots)
+      () => escapeHtml(meta.robots)
     )
     .replace(
       /<!--SSR_CANONICAL-->[\s\S]*?<!--\/SSR_CANONICAL-->/,
-      escapeHtml(canonicalUrl)
+      () => escapeHtml(canonicalUrl)
     )
     .replace(
       /<!--SSR_OG_TITLE-->[\s\S]*?<!--\/SSR_OG_TITLE-->/,
-      escapeHtml(meta.title)
+      () => escapeHtml(meta.title)
     )
     .replace(
       /<!--SSR_OG_DESC-->[\s\S]*?<!--\/SSR_OG_DESC-->/,
-      escapeHtml(meta.description)
+      () => escapeHtml(meta.description)
     )
     .replace(
       /<!--SSR_OG_URL-->[\s\S]*?<!--\/SSR_OG_URL-->/,
-      escapeHtml(canonicalUrl)
+      () => escapeHtml(canonicalUrl)
     )
     .replace(
       /<!--SSR_TW_TITLE-->[\s\S]*?<!--\/SSR_TW_TITLE-->/,
-      escapeHtml(meta.title)
+      () => escapeHtml(meta.title)
     )
     .replace(
       /<!--SSR_TW_DESC-->[\s\S]*?<!--\/SSR_TW_DESC-->/,
-      escapeHtml(meta.description)
+      () => escapeHtml(meta.description)
     )
     .replace(
       /<!--SSR_JSONLD-->[\s\S]*?<!--\/SSR_JSONLD-->/,
-      jsonLd
+      () => jsonLd
     )
     .replace(
       /<!--SSR_BODY-->[\s\S]*?<!--\/SSR_BODY-->/,
-      bodyContent
+      () => bodyContent
     )
     .replace(
       /<!--SSR_CMS_SCRIPT-->[\s\S]*?<!--\/SSR_CMS_SCRIPT-->/,
