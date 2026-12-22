@@ -1783,7 +1783,7 @@ function applyEdgeSecurityHeaders(response: Response, request: Request): Respons
     }
   }
   if (
-    pathname.startsWith('/api/') ||
+    (pathname.startsWith('/api/') && !pathname.startsWith('/api/media/')) ||
     isEdgePrivateRoute(pathname)
   ) {
     headers.set('Cache-Control', 'private, no-store, no-cache, must-revalidate');
@@ -2054,6 +2054,145 @@ function parseDataUri(dataUri?: string | null): { mime: string; bytes: Uint8Arra
   return { mime, bytes: ENCODER.encode(decodeURIComponent(rawData)) };
 }
 
+function mediaVersionTag(dataUri: string): string {
+  let h = 2166136261;
+  const len = dataUri.length;
+  const step = Math.max(1, Math.floor(len / 64));
+  for (let i = 0; i < len; i += step) {
+    h ^= dataUri.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  return `${len.toString(36)}-${(h >>> 0).toString(36)}`;
+}
+
+function isExternalizedMediaRef(url?: string | null): boolean {
+  return typeof url === 'string' && /^\/api\/media\/[^/?#]+/.test(url.trim());
+}
+
+function containsExternalizedMediaRef(cms: CmsContent): boolean {
+  if (isExternalizedMediaRef(cms.home?.heroBackgroundUrl)) return true;
+  if (isExternalizedMediaRef(cms.home?.heroPosterUrl)) return true;
+  if (isExternalizedMediaRef(cms.about?.heroBackgroundUrl)) return true;
+  if (isExternalizedMediaRef(cms.about?.artistImageUrl)) return true;
+  if (cms.portfolioItems.some((p) => isExternalizedMediaRef(p.imageUrl))) return true;
+  if (cms.healedGallery.some((h) => isExternalizedMediaRef(h.imageUrl))) return true;
+  return false;
+}
+
+function safeDecodeSegment(raw: string): string {
+  try {
+    return decodeURIComponent(raw);
+  } catch {
+    return raw;
+  }
+}
+
+function extractMediaKeyFromRef(url?: string | null): string | null {
+  if (!url) return null;
+  const match = url.trim().match(/^\/api\/media\/([^/?#]+)/);
+  if (!match?.[1]) return null;
+  return safeDecodeSegment(match[1]).replace(/\.[a-zA-Z0-9]+$/, '');
+}
+
+function isRealStoredMedia(url?: string | null): boolean {
+  if (!url) return false;
+  const trimmed = url.trim();
+  return trimmed.length > 0 && !isExternalizedMediaRef(trimmed);
+}
+
+function rehydrateCmsMedia(incoming: CmsContent, existing: CmsContent | null): CmsContent {
+  if (!existing) return incoming;
+
+  const resolveSingle = (nextUrl: string | undefined, fallbackUrl: string | undefined): string => {
+    if (!isExternalizedMediaRef(nextUrl)) return nextUrl || '';
+    const refKey = extractMediaKeyFromRef(nextUrl);
+    if (refKey === 'home-hero' && isRealStoredMedia(existing.home?.heroBackgroundUrl)) {
+      return existing.home.heroBackgroundUrl;
+    }
+    if (refKey === 'home-poster' && isRealStoredMedia(existing.home?.heroPosterUrl)) {
+      return existing.home.heroPosterUrl || '';
+    }
+    if (refKey === 'about-hero' && isRealStoredMedia(existing.about?.heroBackgroundUrl)) {
+      return existing.about.heroBackgroundUrl;
+    }
+    if (refKey === 'about-artist' && isRealStoredMedia(existing.about?.artistImageUrl)) {
+      return existing.about.artistImageUrl;
+    }
+    if (isRealStoredMedia(fallbackUrl)) {
+      return fallbackUrl!;
+    }
+    return nextUrl || '';
+  };
+
+  const resolveCollectionUrl = (
+    nextUrl: string | undefined,
+    prefix: 'portfolio-' | 'healed-',
+    itemId: string,
+    items: Array<{ id: string; imageUrl?: string }>
+  ): string => {
+    if (!isExternalizedMediaRef(nextUrl)) return nextUrl || '';
+    const refKey = extractMediaKeyFromRef(nextUrl);
+    const keyId =
+      refKey && refKey.startsWith(prefix) ? refKey.slice(prefix.length) : itemId;
+    const byKey = items.find((entry) => entry.id === keyId);
+    if (byKey && isRealStoredMedia(byKey.imageUrl)) return byKey.imageUrl!;
+    const byItemId = items.find((entry) => entry.id === itemId);
+    if (byItemId && isRealStoredMedia(byItemId.imageUrl)) return byItemId.imageUrl!;
+    const numericIdx = Number(keyId);
+    if (Number.isInteger(numericIdx) && numericIdx >= 0 && items[numericIdx]) {
+      const byIdx = items[numericIdx]!;
+      if (isRealStoredMedia(byIdx.imageUrl)) return byIdx.imageUrl!;
+    }
+    return nextUrl || '';
+  };
+
+  return {
+    ...incoming,
+    home: {
+      ...incoming.home,
+      heroBackgroundUrl: resolveSingle(
+        incoming.home?.heroBackgroundUrl,
+        existing.home?.heroBackgroundUrl
+      ),
+      heroPosterUrl: resolveSingle(
+        incoming.home?.heroPosterUrl,
+        existing.home?.heroPosterUrl
+      ),
+    },
+    about: incoming.about
+      ? {
+          ...incoming.about,
+          heroBackgroundUrl: resolveSingle(
+            incoming.about.heroBackgroundUrl,
+            existing.about?.heroBackgroundUrl
+          ),
+          artistImageUrl: resolveSingle(
+            incoming.about.artistImageUrl,
+            existing.about?.artistImageUrl
+          ),
+        }
+      : incoming.about,
+    portfolioItems: incoming.portfolioItems.map((item) => ({
+      ...item,
+      imageUrl: resolveCollectionUrl(
+        item.imageUrl,
+        'portfolio-',
+        item.id,
+        existing.portfolioItems || []
+      ),
+    })),
+    healedGallery: incoming.healedGallery.map((item) => ({
+      ...item,
+      imageUrl: resolveCollectionUrl(
+        item.imageUrl,
+        'healed-',
+        item.id,
+        existing.healedGallery || []
+      ),
+    })),
+  };
+}
+
 function externalizeCmsMedia(cms: CmsContent): CmsContent {
   const extForMime = (dataUri?: string | null) => {
     if (!dataUri) return '.jpg';
@@ -2065,26 +2204,28 @@ function externalizeCmsMedia(cms: CmsContent): CmsContent {
     if (dataUri.startsWith('data:image/svg+xml')) return '.svg';
     return '.jpg';
   };
+  const toMediaUrl = (prefix: string, dataUri: string) =>
+    `/api/media/${prefix}${extForMime(dataUri)}?v=${mediaVersionTag(dataUri)}`;
 
   return {
     ...cms,
     home: {
       ...cms.home,
       heroBackgroundUrl: cms.home?.heroBackgroundUrl?.startsWith('data:')
-        ? `/api/media/home-hero${extForMime(cms.home.heroBackgroundUrl)}`
+        ? toMediaUrl('home-hero', cms.home.heroBackgroundUrl)
         : cms.home?.heroBackgroundUrl,
       heroPosterUrl: cms.home?.heroPosterUrl?.startsWith('data:')
-        ? `/api/media/home-poster${extForMime(cms.home.heroPosterUrl)}`
+        ? toMediaUrl('home-poster', cms.home.heroPosterUrl)
         : cms.home?.heroPosterUrl,
     },
     about: cms.about
       ? {
           ...cms.about,
           heroBackgroundUrl: cms.about.heroBackgroundUrl?.startsWith('data:')
-            ? `/api/media/about-hero${extForMime(cms.about.heroBackgroundUrl)}`
+            ? toMediaUrl('about-hero', cms.about.heroBackgroundUrl)
             : cms.about.heroBackgroundUrl,
           artistImageUrl: cms.about.artistImageUrl?.startsWith('data:')
-            ? `/api/media/about-artist${extForMime(cms.about.artistImageUrl)}`
+            ? toMediaUrl('about-artist', cms.about.artistImageUrl)
             : cms.about.artistImageUrl,
         }
       : cms.about,
@@ -2092,7 +2233,7 @@ function externalizeCmsMedia(cms: CmsContent): CmsContent {
       ? cms.portfolioItems.map((item, idx) => ({
           ...item,
           imageUrl: item.imageUrl?.startsWith('data:')
-            ? `/api/media/portfolio-${encodeURIComponent(item.id || String(idx))}${extForMime(item.imageUrl)}`
+            ? toMediaUrl(`portfolio-${encodeURIComponent(item.id || String(idx))}`, item.imageUrl)
             : item.imageUrl,
         }))
       : [],
@@ -2100,7 +2241,7 @@ function externalizeCmsMedia(cms: CmsContent): CmsContent {
       ? cms.healedGallery.map((item, idx) => ({
           ...item,
           imageUrl: item.imageUrl?.startsWith('data:')
-            ? `/api/media/healed-${encodeURIComponent(item.id || String(idx))}${extForMime(item.imageUrl)}`
+            ? toMediaUrl(`healed-${encodeURIComponent(item.id || String(idx))}`, item.imageUrl)
             : item.imageUrl,
         }))
       : [],
@@ -2112,7 +2253,7 @@ async function resolveEdgeMedia(
   rawName: string,
   ctx?: CfExecutionContext
 ): Promise<{ mime: string; bytes: Uint8Array } | null> {
-  const name = decodeURIComponent(rawName).replace(/\.[a-zA-Z0-9]+$/, '');
+  const name = safeDecodeSegment(rawName).replace(/\.[a-zA-Z0-9]+$/, '');
   const { cms } = await fetchEdgeCmsWithMeta(env, ctx);
   if (!cms) return null;
 
@@ -2158,7 +2299,7 @@ async function handleApiInner(
 ): Promise<Response> {
   // --- Public: Serve Admin-Uploaded CMS Media (Images & Videos) as Fast HTTP Binaries ---
   const mediaMatch = pathname.match(/^\/api\/media\/([^/]+)$/);
-  if (mediaMatch && request.method === 'GET') {
+  if (mediaMatch && (request.method === 'GET' || request.method === 'HEAD')) {
     const mediaName = mediaMatch[1]!;
     const media = await resolveEdgeMedia(env, mediaName, ctx);
     if (!media) {
@@ -2166,13 +2307,20 @@ async function handleApiInner(
     }
     const etag = `"${mediaName}-${media.bytes.byteLength}"`;
     if (request.headers.get('if-none-match') === etag) {
-      return new Response(null, { status: 304 });
+      return new Response(null, {
+        status: 304,
+        headers: {
+          'Cache-Control': 'public, max-age=86400, stale-while-revalidate=604800',
+          ETag: etag,
+        },
+      });
     }
-    return new Response(media.bytes.slice().buffer as ArrayBuffer, {
+    return new Response(request.method === 'HEAD' ? null : (media.bytes.slice().buffer as ArrayBuffer), {
       status: 200,
       headers: {
         'Content-Type': media.mime,
-        'Cache-Control': 'public, max-age=2592000, stale-while-revalidate=86400',
+        'Content-Length': String(media.bytes.byteLength),
+        'Cache-Control': 'public, max-age=86400, stale-while-revalidate=604800',
         ETag: etag,
       },
     });
@@ -3660,7 +3808,7 @@ async function handleApiInner(
       return jsonResponse({ ok: true, channel: result.channel, recipient: targetEmail });
     }
 
-    // Admin CMS update (persists to KV, studio_cms, or audit_logs fallback)
+    // Admin CMS update (rehydrates /api/media/* refs so existing stored data: URIs are never overwritten)
     if (pathname === '/api/admin/cms' && request.method === 'PUT') {
       try {
         const body = await request.json();
@@ -3668,14 +3816,29 @@ async function handleApiInner(
           ...(body && typeof body === 'object' ? body : {}),
           updatedAt: new Date().toISOString(),
         });
-        const persisted = await persistEdgeCms(env, sanitized, undefined, ctx);
+        let existingCms: CmsContent | null = null;
+        if (containsExternalizedMediaRef(sanitized)) {
+          const existingMeta = await fetchEdgeCmsWithMeta(env, ctx);
+          if (!existingMeta.isLive) {
+            return jsonResponse(
+              {
+                error:
+                  'Could not load existing stored images before saving. Please wait a moment and try again so your images are preserved.',
+              },
+              503
+            );
+          }
+          existingCms = existingMeta.cms;
+        }
+        const rehydrated = rehydrateCmsMedia(sanitized, existingCms);
+        const persisted = await persistEdgeCms(env, rehydrated, undefined, ctx);
         if (!persisted && hasSupabaseService(env)) {
           return jsonResponse(
             { error: 'Could not persist CMS changes to Supabase. Check SUPABASE_SECRET_KEY permissions.' },
             502
           );
         }
-        return jsonResponse(sanitized);
+        return jsonResponse(externalizeCmsMedia(rehydrated));
       } catch (err) {
         return jsonResponse(
           { error: err instanceof Error ? err.message : 'Invalid CMS payload.' },

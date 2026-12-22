@@ -103,7 +103,6 @@ export function SiteFooter({ mapsUrl }: { mapsUrl?: string }) {
               </li>
               <li><Link to="/privacy-policy" className="hover:text-[#F6EFE0]">Privacy Policy (POPIA)</Link></li>
               <li><Link to="/terms" className="hover:text-[#F6EFE0]">Terms &amp; Conditions</Link></li>
-              <li><Link to="/admin/login" className="hover:text-[#F6EFE0]">Admin Portal</Link></li>
             </ul>
           </div>
         </div>

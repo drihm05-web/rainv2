@@ -730,10 +730,20 @@ export function pruneCmsForSsr(cms?: CmsContent | null): CmsContent | null {
     if (dataUri.startsWith('data:image/webp')) return '.webp';
     return '.jpg';
   };
+  const versionTag = (dataUri: string) => {
+    let h = 2166136261;
+    const len = dataUri.length;
+    const step = Math.max(1, Math.floor(len / 64));
+    for (let i = 0; i < len; i += step) {
+      h ^= dataUri.charCodeAt(i);
+      h = Math.imul(h, 16777619);
+    }
+    return `${len.toString(36)}-${(h >>> 0).toString(36)}`;
+  };
   const toExternalUrl = (dataUri?: string | null, prefix = 'media') => {
     if (!dataUri) return '';
     if (dataUri.startsWith('data:')) {
-      return `/api/media/${prefix}${extForMime(dataUri)}`;
+      return `/api/media/${prefix}${extForMime(dataUri)}?v=${versionTag(dataUri)}`;
     }
     return dataUri;
   };
