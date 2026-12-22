@@ -1,3 +1,4 @@
+import { useEffect, useState } from 'react';
 import { ArrowRight } from 'lucide-react';
 import { BUSINESS_CONFIG, resolveFastImageSrc } from '../config/business.ts';
 import { useCms } from '../context/CmsContext.tsx';
@@ -14,14 +15,25 @@ export function AboutPreviewContent({
   onOpenBooking?: () => void;
   previewMode?: boolean;
 }) {
+  const [heroImgFailed, setHeroImgFailed] = useState(false);
+  const [artistImgFailed, setArtistImgFailed] = useState(false);
+  const heroBgResolved = resolveFastImageSrc(about.heroBackgroundUrl);
+  const artistImgResolved = resolveFastImageSrc(about.artistImageUrl);
+  useEffect(() => {
+    setHeroImgFailed(false);
+  }, [heroBgResolved]);
+  useEffect(() => {
+    setArtistImgFailed(false);
+  }, [artistImgResolved]);
+
   return (
     <article className={previewMode ? 'bg-[#06142B] text-[#F6EFE0]' : ''}>
       {/* Matching Hero Framing with Editable Background + Artist Portrait */}
       <section className="relative overflow-hidden border-b border-[#D4A857]/25 bg-[#06142B]">
         <div className="absolute inset-0">
           {(() => {
-            const heroBg = resolveFastImageSrc(about.heroBackgroundUrl);
-            if (!heroBg) return null;
+            const heroBg = heroBgResolved;
+            if (!heroBg || heroImgFailed) return null;
             if (about.heroMediaType === 'video') {
               return (
                 <video
@@ -49,6 +61,7 @@ export function AboutPreviewContent({
                   loading="eager"
                   decoding="async"
                   referrerPolicy="no-referrer"
+                  onError={() => setHeroImgFailed(true)}
                   className="h-full w-full object-cover object-[50%_28%] opacity-55"
                 />
               </picture>
@@ -90,14 +103,15 @@ export function AboutPreviewContent({
           <div className="md:col-span-5 md:flex md:justify-end">
             <figure className="relative w-full max-w-[290px] overflow-hidden border border-[#D4A857]/45 bg-[#0B1F3D] shadow-2xl">
               <div className="relative aspect-[4/5] w-full overflow-hidden bg-[#06142B]">
-                {about.artistImageUrl ? (
+                {artistImgResolved && !artistImgFailed ? (
                   <img
-                    src={resolveFastImageSrc(about.artistImageUrl)}
+                    src={artistImgResolved}
                     alt={about.artistImageAlt}
                     width={580}
                     height={725}
                     decoding="async"
                     referrerPolicy="no-referrer"
+                    onError={() => setArtistImgFailed(true)}
                     className="h-full w-full object-cover object-top"
                   />
                 ) : (

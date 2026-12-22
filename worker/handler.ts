@@ -3847,6 +3847,167 @@ async function handleApiInner(
       }
     }
 
+    // Admin CMS one-click image recovery (scans KV cache + audit_logs snapshots for missing data: URIs)
+    if (pathname === '/api/admin/cms/recover-media' && request.method === 'POST') {
+      try {
+        const currentMeta = await fetchEdgeCmsWithMeta(env, ctx);
+        if (!currentMeta.isLive) {
+          return jsonResponse(
+            { error: 'Unable to load current CMS content right now. Please try again.' },
+            503
+          );
+        }
+
+        const candidateSnapshots: CmsContent[] = [];
+        let checkedSnapshots = 0;
+
+        if (env.PROFILE_CACHE) {
+          const kvRaw = await env.PROFILE_CACHE.get(CMS_CACHE_KEY).catch(() => null);
+          if (kvRaw) {
+            try {
+              const kvParsed = sanitizeCmsContent(JSON.parse(kvRaw));
+              candidateSnapshots.push(kvParsed);
+              checkedSnapshots++;
+            } catch {
+              // ignore invalid KV payload
+            }
+          }
+        }
+
+        if (hasSupabaseService(env)) {
+          const snapRes = await fetchWithTimeout(
+            sbUrl(
+              env,
+              '/rest/v1/audit_logs?select=details,created_at&actor=eq.__sys_cms__&action=eq.sys_cms_snapshot&order=created_at.desc&limit=25'
+            ),
+            { headers: supabaseHeaders(env) },
+            9000
+          ).catch(() => null);
+          if (snapRes && snapRes.ok) {
+            try {
+              const rows = (await snapRes.json()) as Array<{ details?: string }>;
+              for (const row of rows) {
+                if (!row.details) continue;
+                try {
+                  const parsed = sanitizeCmsContent(JSON.parse(row.details));
+                  candidateSnapshots.push(parsed);
+                  checkedSnapshots++;
+                } catch {
+                  // ignore malformed snapshot
+                }
+              }
+            } catch {
+              // ignore snapshot parse failures
+            }
+          }
+        }
+
+        const current = currentMeta.cms;
+        const needsRestore = (url?: string | null) => isExternalizedMediaRef(url);
+        const restoredKeys: string[] = [];
+        const stillMissingKeys: string[] = [];
+
+        const findBestSingle = (
+          key: 'home-hero' | 'home-poster' | 'about-hero' | 'about-artist',
+          getter: (c: CmsContent) => string | undefined
+        ): string | undefined => {
+          const currentVal = getter(current);
+          if (!needsRestore(currentVal)) return currentVal;
+          for (const snap of candidateSnapshots) {
+            const val = getter(snap);
+            if (isRealStoredMedia(val)) {
+              restoredKeys.push(key);
+              return val;
+            }
+          }
+          stillMissingKeys.push(key);
+          return currentVal;
+        };
+
+        const nextHomeHero = findBestSingle('home-hero', (c) => c.home?.heroBackgroundUrl);
+        const nextHomePoster = findBestSingle('home-poster', (c) => c.home?.heroPosterUrl);
+        const nextAboutHero = findBestSingle('about-hero', (c) => c.about?.heroBackgroundUrl);
+        const nextAboutArtist = findBestSingle('about-artist', (c) => c.about?.artistImageUrl);
+
+        const recoverCollection = <T extends { id: string; title: string; imageUrl: string }>(
+          items: T[],
+          prefix: 'portfolio-' | 'healed-',
+          picker: (c: CmsContent) => Array<{ id: string; title?: string; imageUrl?: string }>
+        ): T[] =>
+          items.map((item) => {
+            if (!needsRestore(item.imageUrl)) return item;
+            for (const snap of candidateSnapshots) {
+              const list = picker(snap) || [];
+              const byId = list.find((s) => s.id === item.id && isRealStoredMedia(s.imageUrl));
+              if (byId?.imageUrl) {
+                restoredKeys.push(`${prefix}${item.id} (${item.title})`);
+                return { ...item, imageUrl: byId.imageUrl };
+              }
+              const byTitle = list.find(
+                (s) =>
+                  s.title &&
+                  s.title.trim().toLowerCase() === item.title.trim().toLowerCase() &&
+                  isRealStoredMedia(s.imageUrl)
+              );
+              if (byTitle?.imageUrl) {
+                restoredKeys.push(`${prefix}${item.id} (${item.title})`);
+                return { ...item, imageUrl: byTitle.imageUrl };
+              }
+            }
+            stillMissingKeys.push(`${prefix}${item.id} (${item.title})`);
+            return item;
+          });
+
+        const nextPortfolio = recoverCollection(
+          current.portfolioItems,
+          'portfolio-',
+          (c) => c.portfolioItems
+        );
+        const nextHealed = recoverCollection(
+          current.healedGallery,
+          'healed-',
+          (c) => c.healedGallery
+        );
+
+        const updated: CmsContent =
+          restoredKeys.length > 0
+            ? {
+                ...current,
+                updatedAt: new Date().toISOString(),
+                home: {
+                  ...current.home,
+                  heroBackgroundUrl: nextHomeHero || '',
+                  heroPosterUrl: nextHomePoster || '',
+                },
+                about: {
+                  ...current.about,
+                  heroBackgroundUrl: nextAboutHero || '',
+                  artistImageUrl: nextAboutArtist || '',
+                },
+                portfolioItems: nextPortfolio,
+                healedGallery: nextHealed,
+              }
+            : current;
+
+        if (restoredKeys.length > 0) {
+          await persistEdgeCms(env, updated, undefined, ctx);
+        }
+
+        return jsonResponse({
+          restoredCount: restoredKeys.length,
+          restoredKeys,
+          stillMissingKeys,
+          checkedSnapshots,
+          cms: externalizeCmsMedia(updated),
+        });
+      } catch (err) {
+        return jsonResponse(
+          { error: err instanceof Error ? err.message : 'Recovery scan failed.' },
+          500
+        );
+      }
+    }
+
     // Admin CMS image / video / PDF upload (returns verified data URI safe for edge storage)
     if (pathname === '/api/admin/media' && request.method === 'POST') {
       const body = (await request.json().catch(() => ({}))) as {

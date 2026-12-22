@@ -356,6 +356,21 @@ export async function saveAdminCms<T>(cms: T): Promise<T> {
   return readJson<T>(res);
 }
 
+export async function recoverAdminCmsMedia<T>(): Promise<{
+  restoredCount: number;
+  restoredKeys: string[];
+  stillMissingKeys: string[];
+  checkedSnapshots: number;
+  cms: T;
+}> {
+  const res = await fetch('/api/admin/cms/recover-media', {
+    method: 'POST',
+    headers: MUTATION_HEADERS,
+    credentials: 'same-origin',
+  });
+  return readJson(res);
+}
+
 export async function uploadAdminMedia(
   base64Data: string,
   originalName?: string

@@ -12,7 +12,11 @@ import {
   Trash2,
 } from 'lucide-react';
 import { useCms } from '../context/CmsContext.tsx';
-import { saveAdminCms, uploadAdminMedia } from '../services/bookingApi.ts';
+import {
+  recoverAdminCmsMedia,
+  saveAdminCms,
+  uploadAdminMedia,
+} from '../services/bookingApi.ts';
 import type {
   AboutChapter,
   ArtistProfile,
@@ -110,6 +114,7 @@ export function AdminCmsPanel() {
   const [draft, setDraft] = useState<CmsContent>(() => structuredClone(cms));
   const [dirty, setDirty] = useState(false);
   const [saving, setSaving] = useState(false);
+  const [recovering, setRecovering] = useState(false);
   const [uploadingKey, setUploadingKey] = useState<string | null>(null);
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
@@ -274,6 +279,45 @@ export function AdminCmsPanel() {
     setStatusMsg('Draft reverted to currently published content.');
   };
 
+  const isMissingStoredMedia = (url?: string | null) =>
+    Boolean(url && /^\/api\/media\/[^?]+$/.test(url.trim()));
+
+  const missingMediaCount = [
+    draft.home.heroBackgroundUrl,
+    draft.home.heroPosterUrl,
+    draft.about.heroBackgroundUrl,
+    draft.about.artistImageUrl,
+    ...draft.portfolioItems.map((p) => p.imageUrl),
+    ...draft.healedGallery.map((h) => h.imageUrl),
+  ].filter(isMissingStoredMedia).length;
+
+  const handleRecoverMedia = async () => {
+    setRecovering(true);
+    setErrorMsg(null);
+    setStatusMsg(null);
+    try {
+      const result = await recoverAdminCmsMedia<CmsContent>();
+      setCmsLocal(result.cms);
+      setDraft(structuredClone(result.cms));
+      setDirty(false);
+      if (result.restoredCount > 0) {
+        const remainingNote =
+          result.stillMissingKeys.length > 0
+            ? ` ${result.stillMissingKeys.length} item(s) had no backup snapshot and still need a one-time re-upload.`
+            : ' All missing images are restored.';
+        setStatusMsg(`Restored ${result.restoredCount} image(s) from backups.${remainingNote}`);
+      } else {
+        setErrorMsg(
+          `Checked ${result.checkedSnapshots} stored backup snapshot(s) — none contained the overwritten image data for the ${result.stillMissingKeys.length} missing item(s). Please re-upload those once; future saves will never overwrite them.`
+        );
+      }
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Unable to run image recovery.');
+    } finally {
+      setRecovering(false);
+    }
+  };
+
   // Category CRUD handlers
   const handleAddCategory = () => {
     const clean = newCategory.trim();
@@ -424,6 +468,25 @@ export function AdminCmsPanel() {
           </button>
         </div>
       </div>
+
+      {missingMediaCount > 0 && (
+        <div className="flex flex-wrap items-center justify-between gap-3 border border-[#F59E0B]/45 bg-[#F59E0B]/10 px-4 py-3 text-xs text-[#F6EFE0]">
+          <p>
+            <strong className="text-[#F59E0B]">
+              {missingMediaCount} missing image{missingMediaCount === 1 ? '' : 's'} detected.
+            </strong>{' '}
+            Try auto-recovering from stored server snapshots before re-uploading anything manually.
+          </p>
+          <button
+            type="button"
+            disabled={recovering || saving}
+            onClick={handleRecoverMedia}
+            className="min-h-[38px] shrink-0 rounded-sm border border-[#F59E0B]/60 bg-[#F59E0B]/20 px-3.5 py-1.5 font-semibold text-[#FDE68A] hover:bg-[#F59E0B]/30 disabled:opacity-50"
+          >
+            {recovering ? 'Scanning Backups…' : 'Recover Missing Images'}
+          </button>
+        </div>
+      )}
 
       {statusMsg && (
         <div className="flex items-center gap-2 border border-[#10B981]/40 bg-[#10B981]/10 px-4 py-2.5 text-xs text-[#F6EFE0]">

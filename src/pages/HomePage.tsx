@@ -1,3 +1,4 @@
+import { useEffect, useState } from 'react';
 import { ArrowRight, CalendarCheck, ShieldCheck, Star } from 'lucide-react';
 import { BUSINESS_CONFIG, STUDIO_ASSETS, resolveFastImageSrc } from '../config/business.ts';
 import { useCms } from '../context/CmsContext.tsx';
@@ -26,6 +27,11 @@ const ORDERED_DAYS: Array<{ dayIdx: number; label: string }> = [
 
 export function HomePage({ profile, profileLoading, onOpenBooking }: HomePageProps) {
   const { cms } = useCms();
+  const [heroImgFailed, setHeroImgFailed] = useState(false);
+  const heroResolved = resolveFastImageSrc(cms.home.heroBackgroundUrl);
+  useEffect(() => {
+    setHeroImgFailed(false);
+  }, [heroResolved]);
   const hasLiveReviews = Boolean(profile && profile.reviews.length > 0);
   const mapsUrl = profile?.googleMapsUri || BUSINESS_CONFIG.address.googleMapsSearchUrl;
   const slotsSummary =
@@ -40,7 +46,7 @@ export function HomePage({ profile, profileLoading, onOpenBooking }: HomePagePro
         <div className="absolute inset-0">
           {(() => {
             const heroUrl = resolveFastImageSrc(cms.home.heroBackgroundUrl);
-            if (!heroUrl) return null;
+            if (!heroUrl || heroImgFailed) return null;
             if (cms.home.heroMediaType === 'video') {
               return (
                 <video
@@ -80,6 +86,7 @@ export function HomePage({ profile, profileLoading, onOpenBooking }: HomePagePro
                   decoding="async"
                   fetchPriority="high"
                   referrerPolicy="no-referrer"
+                  onError={() => setHeroImgFailed(true)}
                   className="h-full w-full object-cover object-[70%_22%] opacity-100 sm:object-[68%_24%] lg:object-[78%_28%]"
                 />
               </picture>

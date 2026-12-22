@@ -1,4 +1,11 @@
-import { useCallback, useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react';
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type PointerEvent as ReactPointerEvent,
+} from 'react';
 import {
   Camera,
   Check,
@@ -31,26 +38,35 @@ interface MediaMiniEditorModalProps {
   onConfirm: (result: MediaMiniEditorResult) => void;
 }
 
-type AspectPreset = 'free' | '1:1' | '4:3' | '4:5' | '16:9';
+type AspectPreset = 'free' | '1:1' | '4:5' | '4:3' | '16:9';
+type MobileTab = 'crop' | 'rotate' | 'light';
 
 interface CropRect {
   x: number; // 0..1 relative to canvas width
   y: number; // 0..1 relative to canvas height
-  w: number; // 0.1..1
-  h: number; // 0.1..1
+  w: number; // min..1
+  h: number; // min..1
+}
+
+interface ImageBounds {
+  x: number;
+  y: number;
+  w: number;
+  h: number;
 }
 
 const ASPECT_VALUES: Record<AspectPreset, number | null> = {
   free: null,
   '1:1': 1,
-  '4:3': 4 / 3,
   '4:5': 4 / 5,
+  '4:3': 4 / 3,
   '16:9': 16 / 9,
 };
 
-const CANVAS_W = 640;
-const CANVAS_H = 400;
-const HANDLE_RADIUS = 16;
+const MAX_WORKING_EDGE = 2048;
+const MAX_EXPORT_EDGE = 1600;
+const MIN_CROP_NORM = 0.14;
+const TOUCH_HIT_RADIUS_CSS_PX = 34;
 
 function formatSeconds(sec: number): string {
   if (!Number.isFinite(sec) || sec < 0) return '0:00.0';
@@ -76,7 +92,8 @@ function supportsCanvasFilter(ctx: CanvasRenderingContext2D): boolean {
   }
 }
 
-function applyBrightnessContrastPixels(
+/** Fast 256-entry lookup table fallback for browsers without ctx.filter (older iOS Safari) */
+function applyBrightnessContrastLUT(
   ctx: CanvasRenderingContext2D,
   width: number,
   height: number,
@@ -84,38 +101,147 @@ function applyBrightnessContrastPixels(
   contrastPct: number
 ) {
   if (brightnessPct === 100 && contrastPct === 100) return;
-  const imgData = ctx.getImageData(0, 0, width, height);
-  const data = imgData.data;
+  const lut = new Uint8Array(256);
   const b = brightnessPct / 100;
   const c = contrastPct / 100;
+  for (let i = 0; i < 256; i++) {
+    const v = (i * b - 128) * c + 128;
+    lut[i] = v < 0 ? 0 : v > 255 ? 255 : Math.round(v);
+  }
+  const imgData = ctx.getImageData(0, 0, width, height);
+  const data = imgData.data;
   for (let i = 0; i < data.length; i += 4) {
-    for (let ch = 0; ch < 3; ch++) {
-      let v = data[i + ch] * b;
-      v = (v - 128) * c + 128;
-      data[i + ch] = v < 0 ? 0 : v > 255 ? 255 : v;
-    }
+    data[i] = lut[data[i]!]!;
+    data[i + 1] = lut[data[i + 1]!]!;
+    data[i + 2] = lut[data[i + 2]!]!;
   }
   ctx.putImageData(imgData, 0, 0);
 }
 
-function computePresetCrop(preset: AspectPreset, canvasW: number, canvasH: number): CropRect {
+/** Compute preview canvas dimensions matched to the current photo orientation */
+function computeStageSize(
+  natW: number,
+  natH: number,
+  rotation: 0 | 90 | 180 | 270
+): { w: number; h: number } {
+  const swap = rotation === 90 || rotation === 270;
+  const srcW = Math.max(1, swap ? natH : natW);
+  const srcH = Math.max(1, swap ? natW : natH);
+  const ratio = clamp(srcW / srcH, 0.56, 1.85);
+  if (ratio >= 1) {
+    const w = 720;
+    const h = Math.round(w / ratio);
+    return { w, h };
+  }
+  const h = 720;
+  const w = Math.round(h * ratio);
+  return { w, h };
+}
+
+/** Fit the photo cleanly inside the stage with minimal breathing margin */
+function computeBaseFit(
+  srcW: number,
+  srcH: number,
+  stageW: number,
+  stageH: number,
+  pad = 16
+): number {
+  return Math.min((stageW - pad * 2) / Math.max(1, srcW), (stageH - pad * 2) / Math.max(1, srcH));
+}
+
+function getImageBoundsNorm(
+  natW: number,
+  natH: number,
+  rotation: 0 | 90 | 180 | 270,
+  stageW: number,
+  stageH: number,
+  zoom: number,
+  panX: number,
+  panY: number
+): ImageBounds {
+  const swap = rotation === 90 || rotation === 270;
+  const srcW = swap ? natH : natW;
+  const srcH = swap ? natW : natH;
+  const scale = computeBaseFit(srcW, srcH, stageW, stageH) * zoom;
+  const drawW = srcW * scale;
+  const drawH = srcH * scale;
+  const x = clamp((stageW / 2 + panX - drawW / 2) / stageW, 0, 1);
+  const y = clamp((stageH / 2 + panY - drawH / 2) / stageH, 0, 1);
+  const r = clamp((stageW / 2 + panX + drawW / 2) / stageW, 0, 1);
+  const b = clamp((stageH / 2 + panY + drawH / 2) / stageH, 0, 1);
+  return {
+    x,
+    y,
+    w: Math.max(MIN_CROP_NORM, r - x),
+    h: Math.max(MIN_CROP_NORM, b - y),
+  };
+}
+
+function computePresetCrop(
+  preset: AspectPreset,
+  stageW: number,
+  stageH: number,
+  bounds?: ImageBounds
+): CropRect {
+  const box = bounds || { x: 0.04, y: 0.04, w: 0.92, h: 0.92 };
   const ratio = ASPECT_VALUES[preset];
   if (!ratio) {
-    return { x: 0.06, y: 0.06, w: 0.88, h: 0.88 };
+    return { x: box.x, y: box.y, w: box.w, h: box.h };
   }
-  const canvasRatio = canvasW / canvasH;
-  let wNorm = 0.84;
-  let hNorm = (wNorm * canvasRatio) / ratio;
-  if (hNorm > 0.86) {
-    hNorm = 0.86;
-    wNorm = (hNorm * ratio) / canvasRatio;
+  const boxPxW = box.w * stageW;
+  const boxPxH = box.h * stageH;
+  let cropPxW = boxPxW;
+  let cropPxH = cropPxW / ratio;
+  if (cropPxH > boxPxH) {
+    cropPxH = boxPxH;
+    cropPxW = cropPxH * ratio;
   }
+  const wNorm = clamp(cropPxW / stageW, MIN_CROP_NORM, 1);
+  const hNorm = clamp(cropPxH / stageH, MIN_CROP_NORM, 1);
   return {
-    x: (1 - wNorm) / 2,
-    y: (1 - hNorm) / 2,
+    x: clamp(box.x + (box.w - wNorm) / 2, 0, 1 - wNorm),
+    y: clamp(box.y + (box.h - hNorm) / 2, 0, 1 - hNorm),
     w: wNorm,
     h: hNorm,
   };
+}
+
+/** Decode and optionally downscale very large phone photos once so editing stays instant */
+async function loadWorkingSource(
+  file: File
+): Promise<{ source: HTMLCanvasElement | HTMLImageElement; width: number; height: number; cleanup?: () => void }> {
+  const objectUrl = URL.createObjectURL(file);
+  const img = new Image();
+  img.decoding = 'async';
+  await new Promise<void>((resolve, reject) => {
+    img.onload = () => resolve();
+    img.onerror = () => reject(new Error('Unable to decode image preview.'));
+    img.src = objectUrl;
+  });
+
+  const natW = img.naturalWidth || 1;
+  const natH = img.naturalHeight || 1;
+  const maxEdge = Math.max(natW, natH);
+  if (maxEdge <= MAX_WORKING_EDGE) {
+    return { source: img, width: natW, height: natH, cleanup: () => URL.revokeObjectURL(objectUrl) };
+  }
+
+  // Downscale once onto a reusable working canvas so mobile Safari never lags on 12MP–48MP photos
+  const scale = MAX_WORKING_EDGE / maxEdge;
+  const w = Math.max(1, Math.round(natW * scale));
+  const h = Math.max(1, Math.round(natH * scale));
+  const work = document.createElement('canvas');
+  work.width = w;
+  work.height = h;
+  const ctx = work.getContext('2d');
+  if (!ctx) {
+    return { source: img, width: natW, height: natH, cleanup: () => URL.revokeObjectURL(objectUrl) };
+  }
+  ctx.imageSmoothingEnabled = true;
+  ctx.imageSmoothingQuality = 'high';
+  ctx.drawImage(img, 0, 0, w, h);
+  URL.revokeObjectURL(objectUrl);
+  return { source: work, width: w, height: h };
 }
 
 export function MediaMiniEditorModal({
@@ -129,20 +255,25 @@ export function MediaMiniEditorModal({
   const isPdf = Boolean(file?.type === 'application/pdf');
   const bypassRecommended = contextHint === 'receipt' || contextHint === 'disclosure';
 
-  // Object URL for previewing local file cleanly
   const [objectUrl, setObjectUrl] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [editorError, setEditorError] = useState<string | null>(null);
+  const [mobileTab, setMobileTab] = useState<MobileTab>('crop');
 
   // Image editor state
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
-  const imgRef = useRef<HTMLImageElement | null>(null);
-  const [imgLoaded, setImgLoaded] = useState(false);
+  const workingSourceRef = useRef<{
+    source: HTMLCanvasElement | HTMLImageElement;
+    width: number;
+    height: number;
+    cleanup?: () => void;
+  } | null>(null);
+  const [imgMeta, setImgMeta] = useState<{ w: number; h: number } | null>(null);
   const [aspect, setAspect] = useState<AspectPreset>('free');
   const [dragTool, setDragTool] = useState<'crop' | 'pan'>('crop');
-  const [crop, setCrop] = useState<CropRect>(() => computePresetCrop('free', CANVAS_W, CANVAS_H));
+  const [crop, setCrop] = useState<CropRect>({ x: 0.04, y: 0.04, w: 0.92, h: 0.92 });
   const [zoom, setZoom] = useState(1);
-  const [panX, setPanX] = useState(0); // pixels in canvas space
+  const [panX, setPanX] = useState(0);
   const [panY, setPanY] = useState(0);
   const [rotation, setRotation] = useState<0 | 90 | 180 | 270>(0);
   const [flipH, setFlipH] = useState(false);
@@ -159,7 +290,9 @@ export function MediaMiniEditorModal({
   const [trimEnd, setTrimEnd] = useState(0);
   const [posterDataUrl, setPosterDataUrl] = useState<string | null>(null);
 
-  // Active pointer drag ref for image canvas
+  // Pointer & pinch tracking refs
+  const activePointersRef = useRef<Map<number, { x: number; y: number }>>(new Map());
+  const pinchStateRef = useRef<{ startDist: number; startZoom: number } | null>(null);
   const dragStateRef = useRef<{
     kind: 'move' | 'pan' | 'nw' | 'ne' | 'sw' | 'se';
     startX: number;
@@ -169,14 +302,19 @@ export function MediaMiniEditorModal({
     startPanY: number;
   } | null>(null);
 
-  // Immediately pass through PDFs untouched
+  const stage = useMemo(() => {
+    if (!imgMeta) return { w: 640, h: 480 };
+    return computeStageSize(imgMeta.w, imgMeta.h, rotation);
+  }, [imgMeta, rotation]);
+
+  // Pass PDFs straight through
   useEffect(() => {
     if (file && isPdf) {
       onConfirm({ file, bypassed: true });
     }
   }, [file, isPdf, onConfirm]);
 
-  // Lock background scroll while editor modal is open
+  // Lock background scroll while modal is open
   useEffect(() => {
     if (!file || isPdf) return;
     const prevOverflow = document.body.style.overflow;
@@ -186,20 +324,19 @@ export function MediaMiniEditorModal({
     };
   }, [file, isPdf]);
 
-  // Manage local object URL & reset controls on file change
+  // Reset controls & load media on file change
   useEffect(() => {
     if (!file || isPdf) {
       setObjectUrl(null);
+      setImgMeta(null);
       return;
     }
-    const url = URL.createObjectURL(file);
-    setObjectUrl(url);
+
     setEditorError(null);
     setBusy(false);
-    setImgLoaded(false);
+    setMobileTab('crop');
     setAspect('free');
     setDragTool('crop');
-    setCrop(computePresetCrop('free', CANVAS_W, CANVAS_H));
     setZoom(1);
     setPanX(0);
     setPanY(0);
@@ -214,88 +351,113 @@ export function MediaMiniEditorModal({
     setTrimStart(0);
     setTrimEnd(0);
     setPosterDataUrl(null);
-    return () => {
-      URL.revokeObjectURL(url);
-    };
-  }, [file, isPdf]);
+    activePointersRef.current.clear();
+    pinchStateRef.current = null;
+    dragStateRef.current = null;
 
-  // Load image element
-  useEffect(() => {
-    if (!objectUrl || isVideo || isPdf) {
-      imgRef.current = null;
-      return;
+    if (isVideo) {
+      const url = URL.createObjectURL(file);
+      setObjectUrl(url);
+      setImgMeta(null);
+      return () => {
+        URL.revokeObjectURL(url);
+      };
     }
-    let active = true;
-    const img = new Image();
-    img.onload = () => {
-      if (!active) return;
-      imgRef.current = img;
-      setImgLoaded(true);
-    };
-    img.onerror = () => {
-      if (!active) return;
-      setEditorError('Unable to decode image preview. You can still upload the original file.');
-    };
-    img.src = objectUrl;
-    return () => {
-      active = false;
-    };
-  }, [objectUrl, isVideo, isPdf]);
 
-  // Render image + crop overlay onto canvas
+    setObjectUrl(null);
+    let cancelled = false;
+    loadWorkingSource(file)
+      .then((loaded) => {
+        if (cancelled) {
+          loaded.cleanup?.();
+          return;
+        }
+        workingSourceRef.current?.cleanup?.();
+        workingSourceRef.current = loaded;
+        setImgMeta({ w: loaded.width, h: loaded.height });
+        const nextStage = computeStageSize(loaded.width, loaded.height, 0);
+        const bounds = getImageBoundsNorm(loaded.width, loaded.height, 0, nextStage.w, nextStage.h, 1, 0, 0);
+        setCrop(computePresetCrop('free', nextStage.w, nextStage.h, bounds));
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setEditorError('Unable to decode image preview. Tap "Use Original" to upload as-is.');
+        }
+      });
+
+    return () => {
+      cancelled = true;
+      workingSourceRef.current?.cleanup?.();
+      workingSourceRef.current = null;
+    };
+  }, [file, isVideo, isPdf]);
+
+  // Refit crop cleanly when rotating so the frame always matches the oriented photo
+  const applyRotation = (delta: 90 | 270) => {
+    setRotation((prev) => {
+      const next = ((prev + delta) % 360) as 0 | 90 | 180 | 270;
+      if (imgMeta) {
+        const nextStage = computeStageSize(imgMeta.w, imgMeta.h, next);
+        const bounds = getImageBoundsNorm(imgMeta.w, imgMeta.h, next, nextStage.w, nextStage.h, 1, 0, 0);
+        setCrop(computePresetCrop(aspect, nextStage.w, nextStage.h, bounds));
+      }
+      return next;
+    });
+    setPanX(0);
+    setPanY(0);
+  };
+
+  // Draw crisp preview (brightness/contrast applied via GPU CSS filter during editing for 60fps mobile speed)
   const drawImageCanvas = useCallback(() => {
     const canvas = canvasRef.current;
-    const img = imgRef.current;
-    if (!canvas || !img || !imgLoaded) return;
+    const loaded = workingSourceRef.current;
+    if (!canvas || !loaded || !imgMeta) return;
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
 
-    ctx.save();
-    ctx.clearRect(0, 0, CANVAS_W, CANVAS_H);
-    ctx.fillStyle = '#051024';
-    ctx.fillRect(0, 0, CANVAS_W, CANVAS_H);
+    const { w: stageW, h: stageH } = stage;
+    if (canvas.width !== stageW || canvas.height !== stageH) {
+      canvas.width = stageW;
+      canvas.height = stageH;
+    }
 
-    // Draw transformed photo centered
+    ctx.save();
+    ctx.clearRect(0, 0, stageW, stageH);
+    ctx.fillStyle = '#051024';
+    ctx.fillRect(0, 0, stageW, stageH);
+
     const rotRad = (rotation * Math.PI) / 180;
     const swapDims = rotation === 90 || rotation === 270;
-    const srcW = swapDims ? img.naturalHeight : img.naturalWidth;
-    const srcH = swapDims ? img.naturalWidth : img.naturalHeight;
-    const baseFit = Math.min((CANVAS_W - 24) / srcW, (CANVAS_H - 24) / srcH);
-    const drawScale = baseFit * zoom;
+    const srcW = swapDims ? loaded.height : loaded.width;
+    const srcH = swapDims ? loaded.width : loaded.height;
+    const drawScale = computeBaseFit(srcW, srcH, stageW, stageH) * zoom;
 
-    const hasFilter = supportsCanvasFilter(ctx);
     ctx.save();
-    ctx.translate(CANVAS_W / 2 + panX, CANVAS_H / 2 + panY);
+    ctx.translate(stageW / 2 + panX, stageH / 2 + panY);
     ctx.rotate(rotRad);
     ctx.scale(flipH ? -drawScale : drawScale, flipV ? -drawScale : drawScale);
-    if (hasFilter) {
-      ctx.filter = `brightness(${brightness}%) contrast(${contrast}%)`;
-    }
-    ctx.drawImage(img, -img.naturalWidth / 2, -img.naturalHeight / 2);
+    ctx.drawImage(loaded.source, -loaded.width / 2, -loaded.height / 2);
     ctx.restore();
-    if (!hasFilter && (brightness !== 100 || contrast !== 100)) {
-      applyBrightnessContrastPixels(ctx, CANVAS_W, CANVAS_H, brightness, contrast);
-    }
 
-    // Darken region outside crop frame
-    const cx = Math.round(crop.x * CANVAS_W);
-    const cy = Math.round(crop.y * CANVAS_H);
-    const cw = Math.round(crop.w * CANVAS_W);
-    const ch = Math.round(crop.h * CANVAS_H);
+    // Dim area outside crop frame
+    const cx = Math.round(crop.x * stageW);
+    const cy = Math.round(crop.y * stageH);
+    const cw = Math.round(crop.w * stageW);
+    const ch = Math.round(crop.h * stageH);
 
-    ctx.fillStyle = 'rgba(5, 16, 36, 0.62)';
-    ctx.fillRect(0, 0, CANVAS_W, cy);
-    ctx.fillRect(0, cy + ch, CANVAS_W, CANVAS_H - (cy + ch));
+    ctx.fillStyle = 'rgba(5, 16, 36, 0.58)';
+    ctx.fillRect(0, 0, stageW, cy);
+    ctx.fillRect(0, cy + ch, stageW, stageH - (cy + ch));
     ctx.fillRect(0, cy, cx, ch);
-    ctx.fillRect(cx + cw, cy, CANVAS_W - (cx + cw), ch);
+    ctx.fillRect(cx + cw, cy, stageW - (cx + cw), ch);
 
-    // Gold crop outline + rule-of-thirds guides
+    // Crisp outline + rule-of-thirds guides
     ctx.strokeStyle = '#EED084';
-    ctx.lineWidth = 2;
+    ctx.lineWidth = 2.5;
     ctx.strokeRect(cx, cy, cw, ch);
 
-    ctx.strokeStyle = 'rgba(238, 208, 132, 0.28)';
-    ctx.lineWidth = 1;
+    ctx.strokeStyle = 'rgba(238, 208, 132, 0.32)';
+    ctx.lineWidth = 1.25;
     ctx.beginPath();
     ctx.moveTo(cx + cw / 3, cy);
     ctx.lineTo(cx + cw / 3, cy + ch);
@@ -307,62 +469,94 @@ export function MediaMiniEditorModal({
     ctx.lineTo(cx + cw, cy + (2 * ch) / 3);
     ctx.stroke();
 
-    // Corner handles
-    const corners: Array<[number, number]> = [
-      [cx, cy],
-      [cx + cw, cy],
-      [cx, cy + ch],
-      [cx + cw, cy + ch],
-    ];
-    ctx.fillStyle = '#D4A857';
-    ctx.strokeStyle = '#06142B';
-    ctx.lineWidth = 1.5;
-    for (const [hx, hy] of corners) {
+    // Bold touch-friendly L-bracket corner handles + grab dots
+    const arm = Math.max(22, Math.min(34, Math.min(cw, ch) * 0.22));
+    const drawBracket = (hx: number, hy: number, dx: number, dy: number) => {
+      ctx.strokeStyle = '#EED084';
+      ctx.lineWidth = 5;
+      ctx.lineCap = 'square';
       ctx.beginPath();
-      ctx.rect(hx - 5, hy - 5, 10, 10);
+      ctx.moveTo(hx + dx * arm, hy);
+      ctx.lineTo(hx, hy);
+      ctx.lineTo(hx, hy + dy * arm);
+      ctx.stroke();
+
+      ctx.fillStyle = '#D4A857';
+      ctx.strokeStyle = '#06142B';
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.arc(hx, hy, 7, 0, Math.PI * 2);
       ctx.fill();
       ctx.stroke();
-    }
+    };
+    drawBracket(cx, cy, 1, 1);
+    drawBracket(cx + cw, cy, -1, 1);
+    drawBracket(cx, cy + ch, 1, -1);
+    drawBracket(cx + cw, cy + ch, -1, -1);
+
     ctx.restore();
-  }, [imgLoaded, rotation, zoom, panX, panY, flipH, flipV, brightness, contrast, crop]);
+  }, [imgMeta, stage, rotation, zoom, panX, panY, flipH, flipV, crop]);
 
   useEffect(() => {
-    drawImageCanvas();
+    const raf = requestAnimationFrame(drawImageCanvas);
+    return () => cancelAnimationFrame(raf);
   }, [drawImageCanvas]);
 
-  const toCanvasPoint = (e: ReactPointerEvent<HTMLCanvasElement>) => {
+  const toStagePoint = (clientX: number, clientY: number) => {
     const canvas = canvasRef.current!;
     const rect = canvas.getBoundingClientRect();
+    const scaleX = stage.w / Math.max(1, rect.width);
+    const scaleY = stage.h / Math.max(1, rect.height);
     return {
-      x: ((e.clientX - rect.left) / Math.max(1, rect.width)) * CANVAS_W,
-      y: ((e.clientY - rect.top) / Math.max(1, rect.height)) * CANVAS_H,
+      x: (clientX - rect.left) * scaleX,
+      y: (clientY - rect.top) * scaleY,
+      hitRadius: TOUCH_HIT_RADIUS_CSS_PX * Math.max(scaleX, scaleY),
     };
   };
 
   const handleCanvasPointerDown = (e: ReactPointerEvent<HTMLCanvasElement>) => {
-    if (!imgLoaded) return;
+    if (!imgMeta) return;
     e.preventDefault();
     try {
       e.currentTarget.setPointerCapture(e.pointerId);
     } catch {
       // ignore
     }
-    const pt = toCanvasPoint(e);
-    const cx = crop.x * CANVAS_W;
-    const cy = crop.y * CANVAS_H;
-    const cw = crop.w * CANVAS_W;
-    const ch = crop.h * CANVAS_H;
 
-    const corners: Array<{ kind: 'nw' | 'ne' | 'sw' | 'se'; x: number; y: number }> = [
-      { kind: 'nw', x: cx, y: cy },
-      { kind: 'ne', x: cx + cw, y: cy },
-      { kind: 'sw', x: cx, y: cy + ch },
-      { kind: 'se', x: cx + cw, y: cy + ch },
-    ];
-    for (const corner of corners) {
-      if (Math.hypot(pt.x - corner.x, pt.y - corner.y) <= HANDLE_RADIUS) {
+    activePointersRef.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
+
+    // Two-finger pinch to zoom
+    if (activePointersRef.current.size === 2) {
+      const pts = Array.from(activePointersRef.current.values());
+      const dist = Math.hypot(pts[0]!.x - pts[1]!.x, pts[0]!.y - pts[1]!.y);
+      pinchStateRef.current = { startDist: Math.max(10, dist), startZoom: zoom };
+      dragStateRef.current = null;
+      return;
+    }
+
+    const pt = toStagePoint(e.clientX, e.clientY);
+    const cx = crop.x * stage.w;
+    const cy = crop.y * stage.h;
+    const cw = crop.w * stage.w;
+    const ch = crop.h * stage.h;
+
+    if (dragTool === 'crop') {
+      const corners: Array<{ kind: 'nw' | 'ne' | 'sw' | 'se'; x: number; y: number }> = [
+        { kind: 'nw', x: cx, y: cy },
+        { kind: 'ne', x: cx + cw, y: cy },
+        { kind: 'sw', x: cx, y: cy + ch },
+        { kind: 'se', x: cx + cw, y: cy + ch },
+      ];
+      let nearest: { kind: 'nw' | 'ne' | 'sw' | 'se'; dist: number } | null = null;
+      for (const corner of corners) {
+        const d = Math.hypot(pt.x - corner.x, pt.y - corner.y);
+        if (d <= pt.hitRadius && (!nearest || d < nearest.dist)) {
+          nearest = { kind: corner.kind, dist: d };
+        }
+      }
+      if (nearest) {
         dragStateRef.current = {
-          kind: corner.kind,
+          kind: nearest.kind,
           startX: pt.x,
           startY: pt.y,
           startCrop: { ...crop },
@@ -385,24 +579,42 @@ export function MediaMiniEditorModal({
   };
 
   const handleCanvasPointerMove = (e: ReactPointerEvent<HTMLCanvasElement>) => {
+    if (activePointersRef.current.has(e.pointerId)) {
+      activePointersRef.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    }
+
+    // Pinch-to-zoom handler
+    if (activePointersRef.current.size === 2 && pinchStateRef.current) {
+      const pts = Array.from(activePointersRef.current.values());
+      const dist = Math.hypot(pts[0]!.x - pts[1]!.x, pts[0]!.y - pts[1]!.y);
+      const nextZoom = clamp(
+        (dist / pinchStateRef.current.startDist) * pinchStateRef.current.startZoom,
+        1,
+        3
+      );
+      setZoom(nextZoom);
+      return;
+    }
+
     const drag = dragStateRef.current;
     if (!drag) return;
-    const pt = toCanvasPoint(e);
-    const dxNorm = (pt.x - drag.startX) / CANVAS_W;
-    const dyNorm = (pt.y - drag.startY) / CANVAS_H;
-    const minSize = 0.14;
+    const pt = toStagePoint(e.clientX, e.clientY);
+    const dxNorm = (pt.x - drag.startX) / stage.w;
+    const dyNorm = (pt.y - drag.startY) / stage.h;
     const ratio = ASPECT_VALUES[aspect];
 
     if (drag.kind === 'pan') {
-      setPanX(clamp(drag.startPanX + (pt.x - drag.startX), -CANVAS_W * 0.75, CANVAS_W * 0.75));
-      setPanY(clamp(drag.startPanY + (pt.y - drag.startY), -CANVAS_H * 0.75, CANVAS_H * 0.75));
+      setPanX(clamp(drag.startPanX + (pt.x - drag.startX), -stage.w * 0.7, stage.w * 0.7));
+      setPanY(clamp(drag.startPanY + (pt.y - drag.startY), -stage.h * 0.7, stage.h * 0.7));
       return;
     }
 
     if (drag.kind === 'move') {
-      const nextX = clamp(drag.startCrop.x + dxNorm, 0, 1 - drag.startCrop.w);
-      const nextY = clamp(drag.startCrop.y + dyNorm, 0, 1 - drag.startCrop.h);
-      setCrop({ ...drag.startCrop, x: nextX, y: nextY });
+      setCrop({
+        ...drag.startCrop,
+        x: clamp(drag.startCrop.x + dxNorm, 0, 1 - drag.startCrop.w),
+        y: clamp(drag.startCrop.y + dyNorm, 0, 1 - drag.startCrop.h),
+      });
       return;
     }
 
@@ -412,45 +624,68 @@ export function MediaMiniEditorModal({
     let bottom = drag.startCrop.y + drag.startCrop.h;
 
     if (drag.kind === 'nw' || drag.kind === 'sw') {
-      left = clamp(left + dxNorm, 0, right - minSize);
+      left = clamp(left + dxNorm, 0, right - MIN_CROP_NORM);
     } else {
-      right = clamp(right + dxNorm, left + minSize, 1);
+      right = clamp(right + dxNorm, left + MIN_CROP_NORM, 1);
     }
 
     if (drag.kind === 'nw' || drag.kind === 'ne') {
-      top = clamp(top + dyNorm, 0, bottom - minSize);
+      top = clamp(top + dyNorm, 0, bottom - MIN_CROP_NORM);
     } else {
-      bottom = clamp(bottom + dyNorm, top + minSize, 1);
+      bottom = clamp(bottom + dyNorm, top + MIN_CROP_NORM, 1);
     }
 
     let w = right - left;
     let h = bottom - top;
     if (ratio) {
-      const canvasRatio = CANVAS_W / CANVAS_H;
-      h = (w * canvasRatio) / ratio;
-      if (top + h > 1) {
-        h = 1 - top;
-        w = (h * ratio) / canvasRatio;
+      const stageRatio = stage.w / stage.h;
+      h = (w * stageRatio) / ratio;
+      if (h > 1) {
+        h = 1;
+        w = (h * ratio) / stageRatio;
       }
       if (drag.kind === 'nw' || drag.kind === 'sw') {
-        left = clamp(right - w, 0, 1 - minSize);
+        left = right - w;
+        if (left < 0) {
+          left = 0;
+          w = right;
+          h = (w * stageRatio) / ratio;
+        }
+      } else if (left + w > 1) {
+        w = 1 - left;
+        h = (w * stageRatio) / ratio;
       }
       if (drag.kind === 'nw' || drag.kind === 'ne') {
-        top = clamp(bottom - h, 0, 1 - minSize);
+        top = bottom - h;
+        if (top < 0) {
+          top = 0;
+          h = bottom;
+          w = (h * ratio) / stageRatio;
+          if (drag.kind === 'nw') left = clamp(right - w, 0, 1 - w);
+        }
+      } else if (top + h > 1) {
+        h = 1 - top;
+        w = (h * ratio) / stageRatio;
+        if (drag.kind === 'sw') left = clamp(right - w, 0, 1 - w);
       }
     }
 
     setCrop({
-      x: clamp(left, 0, 1 - minSize),
-      y: clamp(top, 0, 1 - minSize),
-      w: clamp(w, minSize, 1),
-      h: clamp(h, minSize, 1),
+      x: clamp(left, 0, 1 - MIN_CROP_NORM),
+      y: clamp(top, 0, 1 - MIN_CROP_NORM),
+      w: clamp(w, MIN_CROP_NORM, 1),
+      h: clamp(h, MIN_CROP_NORM, 1),
     });
   };
 
   const handleCanvasPointerUp = (e: ReactPointerEvent<HTMLCanvasElement>) => {
-    if (!dragStateRef.current) return;
-    dragStateRef.current = null;
+    activePointersRef.current.delete(e.pointerId);
+    if (activePointersRef.current.size < 2) {
+      pinchStateRef.current = null;
+    }
+    if (activePointersRef.current.size === 0) {
+      dragStateRef.current = null;
+    }
     try {
       if (e.currentTarget.hasPointerCapture(e.pointerId)) {
         e.currentTarget.releasePointerCapture(e.pointerId);
@@ -466,13 +701,10 @@ export function MediaMiniEditorModal({
       setTrimStart(0);
       setTrimEnd(videoDuration);
       setPosterDataUrl(null);
-      if (videoRef.current) {
-        videoRef.current.currentTime = 0;
-      }
+      if (videoRef.current) videoRef.current.currentTime = 0;
       return;
     }
     setAspect('free');
-    setCrop(computePresetCrop('free', CANVAS_W, CANVAS_H));
     setZoom(1);
     setPanX(0);
     setPanY(0);
@@ -481,31 +713,36 @@ export function MediaMiniEditorModal({
     setFlipV(false);
     setBrightness(100);
     setContrast(100);
+    if (imgMeta) {
+      const nextStage = computeStageSize(imgMeta.w, imgMeta.h, 0);
+      const bounds = getImageBoundsNorm(imgMeta.w, imgMeta.h, 0, nextStage.w, nextStage.h, 1, 0, 0);
+      setCrop(computePresetCrop('free', nextStage.w, nextStage.h, bounds));
+    }
   };
 
   const handleApplyImage = async () => {
-    if (!file || !imgRef.current) return;
+    const loaded = workingSourceRef.current;
+    if (!file || !loaded || !imgMeta) return;
     setBusy(true);
     setEditorError(null);
     try {
-      const img = imgRef.current;
+      // Let React paint the "Saving…" state before doing canvas export work
+      await new Promise((resolve) => requestAnimationFrame(() => resolve(undefined)));
+
       const rotRad = (rotation * Math.PI) / 180;
       const swapDims = rotation === 90 || rotation === 270;
-      const srcW = swapDims ? img.naturalHeight : img.naturalWidth;
-      const srcH = swapDims ? img.naturalWidth : img.naturalHeight;
-      const baseFit = Math.min((CANVAS_W - 24) / srcW, (CANVAS_H - 24) / srcH);
-      const previewScale = baseFit * zoom;
+      const srcW = swapDims ? loaded.height : loaded.width;
+      const srcH = swapDims ? loaded.width : loaded.height;
+      const previewScale = computeBaseFit(srcW, srcH, stage.w, stage.h) * zoom;
 
-      // Render high-res cropped region matching preview coordinates
-      const cx = crop.x * CANVAS_W;
-      const cy = crop.y * CANVAS_H;
-      const cw = crop.w * CANVAS_W;
-      const ch = crop.h * CANVAS_H;
+      const cx = crop.x * stage.w;
+      const cy = crop.y * stage.h;
+      const cw = crop.w * stage.w;
+      const ch = crop.h * stage.h;
 
-      // Compute native pixel density ratio (clamped up to 1920px max edge for fast 5MB-safe uploads)
-      const idealMultiplier = Math.max(1, Math.min(4, 1 / previewScale));
+      const idealMultiplier = Math.max(1, Math.min(3.5, 1 / previewScale));
       const maxEdge = Math.max(cw * idealMultiplier, ch * idealMultiplier);
-      const finalMultiplier = maxEdge > 1920 ? (1920 / Math.max(cw, ch)) : idealMultiplier;
+      const finalMultiplier = maxEdge > MAX_EXPORT_EDGE ? MAX_EXPORT_EDGE / Math.max(cw, ch) : idealMultiplier;
 
       const outW = Math.max(120, Math.round(cw * finalMultiplier));
       const outH = Math.max(120, Math.round(ch * finalMultiplier));
@@ -516,36 +753,34 @@ export function MediaMiniEditorModal({
       const outCtx = outCanvas.getContext('2d');
       if (!outCtx) throw new Error('Canvas export is unavailable in this browser.');
 
+      outCtx.imageSmoothingEnabled = true;
+      outCtx.imageSmoothingQuality = 'high';
       outCtx.fillStyle = file.type === 'image/png' ? 'rgba(0,0,0,0)' : '#ffffff';
       outCtx.fillRect(0, 0, outW, outH);
 
       const hasExportFilter = supportsCanvasFilter(outCtx);
       outCtx.save();
       outCtx.scale(finalMultiplier, finalMultiplier);
-      outCtx.translate(CANVAS_W / 2 + panX - cx, CANVAS_H / 2 + panY - cy);
+      outCtx.translate(stage.w / 2 + panX - cx, stage.h / 2 + panY - cy);
       outCtx.rotate(rotRad);
-      outCtx.scale(
-        flipH ? -previewScale : previewScale,
-        flipV ? -previewScale : previewScale
-      );
-      if (hasExportFilter) {
+      outCtx.scale(flipH ? -previewScale : previewScale, flipV ? -previewScale : previewScale);
+      if (hasExportFilter && (brightness !== 100 || contrast !== 100)) {
         outCtx.filter = `brightness(${brightness}%) contrast(${contrast}%)`;
       }
-      outCtx.drawImage(img, -img.naturalWidth / 2, -img.naturalHeight / 2);
+      outCtx.drawImage(loaded.source, -loaded.width / 2, -loaded.height / 2);
       outCtx.restore();
+
       if (!hasExportFilter && (brightness !== 100 || contrast !== 100)) {
-        applyBrightnessContrastPixels(outCtx, outW, outH, brightness, contrast);
+        applyBrightnessContrastLUT(outCtx, outW, outH, brightness, contrast);
       }
 
       const outMime = file.type === 'image/png' ? 'image/png' : 'image/jpeg';
       const ext = outMime === 'image/png' ? '.png' : '.jpg';
       let blob: Blob | null = await new Promise((resolve) =>
-        outCanvas.toBlob((b) => resolve(b), outMime, outMime === 'image/jpeg' ? 0.92 : undefined)
+        outCanvas.toBlob((b) => resolve(b), outMime, outMime === 'image/jpeg' ? 0.88 : undefined)
       );
-      if (blob && blob.size > 4.6 * 1024 * 1024 && outMime === 'image/jpeg') {
-        blob = await new Promise((resolve) =>
-          outCanvas.toBlob((b) => resolve(b), 'image/jpeg', 0.8)
-        );
+      if (blob && blob.size > 3.5 * 1024 * 1024 && outMime === 'image/jpeg') {
+        blob = await new Promise((resolve) => outCanvas.toBlob((b) => resolve(b), 'image/jpeg', 0.78));
       }
       if (!blob) throw new Error('Could not export edited image.');
 
@@ -573,7 +808,7 @@ export function MediaMiniEditorModal({
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
     ctx.drawImage(video, 0, 0, w, h);
-    setPosterDataUrl(canvas.toDataURL('image/jpeg', 0.88));
+    setPosterDataUrl(canvas.toDataURL('image/jpeg', 0.86));
   };
 
   const handleApplyVideo = async () => {
@@ -586,7 +821,7 @@ export function MediaMiniEditorModal({
 
     const video = videoRef.current;
     if (!video || typeof MediaRecorder === 'undefined') {
-      setEditorError('Browser video trimming is unavailable; click Keep Original Video to upload as-is.');
+      setEditorError('Browser video trimming is unavailable; tap Use Original to upload as-is.');
       return;
     }
 
@@ -594,13 +829,16 @@ export function MediaMiniEditorModal({
     setEditorError(null);
     try {
       const capW = Math.min(1280, video.videoWidth || 1280);
-      const capH = Math.max(240, Math.round((capW * (video.videoHeight || 720)) / (video.videoWidth || 1280)));
+      const capH = Math.max(
+        240,
+        Math.round((capW * (video.videoHeight || 720)) / (video.videoWidth || 1280))
+      );
       const offscreen = document.createElement('canvas');
       offscreen.width = capW;
       offscreen.height = capH;
       const ctx = offscreen.getContext('2d');
       if (!ctx || typeof offscreen.captureStream !== 'function') {
-        throw new Error('Video trimming requires Canvas captureStream support. Use Keep Original Video instead.');
+        throw new Error('Video trimming requires Canvas captureStream support. Use Original instead.');
       }
 
       const stream = offscreen.captureStream(30);
@@ -663,7 +901,7 @@ export function MediaMiniEditorModal({
       });
       onConfirm({ file: trimmedFile, bypassed: false, posterDataUrl });
     } catch (err) {
-      setEditorError(err instanceof Error ? err.message : 'Unable to trim video. Try Keep Original Video.');
+      setEditorError(err instanceof Error ? err.message : 'Unable to trim video. Try Use Original.');
     } finally {
       setBusy(false);
     }
@@ -671,22 +909,27 @@ export function MediaMiniEditorModal({
 
   if (!file || isPdf) return null;
 
+  const previewFilter =
+    brightness !== 100 || contrast !== 100
+      ? `brightness(${brightness}%) contrast(${contrast}%)`
+      : undefined;
+
   return (
     <div
       role="dialog"
       aria-modal="true"
       aria-label={title || (isVideo ? 'Video Trim & Poster Editor' : 'Image Crop & Adjust Editor')}
       data-native-cursor="true"
-      className="fixed inset-0 z-[70] flex items-end justify-center overscroll-contain bg-black/82 p-0 sm:items-center sm:p-5 md:backdrop-blur-sm"
+      className="fixed inset-0 z-[70] flex items-end justify-center overscroll-contain bg-black/85 p-0 sm:items-center sm:p-4 md:backdrop-blur-sm"
     >
-      <div className="animate-sheet-up flex max-h-[90svh] w-full max-w-4xl flex-col overflow-hidden rounded-t-lg border border-[#D4A857]/45 bg-[#0B1F3D] pb-[env(safe-area-inset-bottom,0px)] text-[#F6EFE0] shadow-[0_28px_80px_rgba(0,0,0,0.8)] sm:max-h-[92svh] sm:rounded-none sm:pb-0">
-        {/* Header */}
-        <div className="flex items-center justify-between border-b border-[#D4A857]/25 bg-[#051024] px-5 py-3.5">
-          <div>
+      <div className="animate-sheet-up flex h-[96svh] max-h-[96svh] w-full max-w-4xl flex-col overflow-hidden rounded-t-xl border border-[#D4A857]/45 bg-[#0B1F3D] text-[#F6EFE0] shadow-[0_28px_80px_rgba(0,0,0,0.85)] sm:h-auto sm:max-h-[92svh] sm:rounded-none">
+        {/* Compact Header */}
+        <div className="flex shrink-0 items-center justify-between gap-3 border-b border-[#D4A857]/25 bg-[#051024] px-4 py-2.5 sm:px-5 sm:py-3.5">
+          <div className="min-w-0">
             <p className="font-mono text-[10px] uppercase tracking-[0.16em] text-[#D4A857]">
-              {isVideo ? 'BUILT-IN VIDEO MINI-EDITOR' : 'BUILT-IN IMAGE MINI-EDITOR'}
+              {isVideo ? 'VIDEO EDITOR' : 'PHOTO EDITOR'}
             </p>
-            <h2 className="font-display text-base font-semibold text-[#F6EFE0]">
+            <h2 className="truncate font-display text-sm font-semibold text-[#F6EFE0] sm:text-base">
               {title || file.name}
             </h2>
           </div>
@@ -695,41 +938,41 @@ export function MediaMiniEditorModal({
             disabled={busy}
             onClick={onCancel}
             aria-label="Close media editor"
-            className="inline-flex h-11 w-11 min-h-[44px] min-w-[44px] items-center justify-center rounded-sm text-[#C7B897] hover:text-[#F6EFE0]"
+            className="inline-flex h-11 w-11 min-h-[44px] min-w-[44px] shrink-0 items-center justify-center rounded-sm text-[#C7B897] hover:bg-white/5 hover:text-[#F6EFE0]"
           >
-            <X className="h-4 w-4" />
+            <X className="h-5 w-5" />
           </button>
         </div>
 
         {/* Protection Banner for Receipts & Legal Docs */}
         {bypassRecommended && (
-          <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#10B981]/35 bg-[#10B981]/10 px-5 py-2.5 text-xs">
-            <div className="flex items-center gap-2 text-[#F6EFE0]">
+          <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-[#10B981]/35 bg-[#10B981]/10 px-4 py-2 text-xs">
+            <div className="flex min-w-0 flex-1 items-center gap-2 text-[#F6EFE0]">
               <ShieldCheck className="h-4 w-4 shrink-0 text-[#34D399]" aria-hidden="true" />
-              <span>
+              <span className="truncate sm:whitespace-normal">
                 <strong className="text-[#34D399]">
-                  {contextHint === 'receipt' ? 'Proof of Payment Protection:' : 'Legal Document Protection:'}
+                  {contextHint === 'receipt' ? 'Receipt:' : 'Document:'}
                 </strong>{' '}
-                Keep original file unaltered so verification/audit details remain intact, or crop only if edges need trimming.
+                Keep unaltered or trim edges only.
               </span>
             </div>
             <button
               type="button"
               disabled={busy}
               onClick={() => onConfirm({ file, bypassed: true })}
-              className="rounded-sm bg-[#10B981] px-3 py-1.5 text-[11px] font-semibold text-[#06142B] hover:bg-[#34D399] whitespace-nowrap"
+              className="min-h-[36px] shrink-0 rounded-sm bg-[#10B981] px-3 py-1 text-[11px] font-semibold text-[#06142B] hover:bg-[#34D399]"
             >
-              Keep Original (Bypass Editor)
+              Use Original
             </button>
           </div>
         )}
 
-        {/* Body */}
-        <div className="grid min-h-0 flex-1 gap-5 overflow-y-auto overscroll-contain p-5 lg:grid-cols-12">
-          {/* Preview Pane */}
-          <div className="flex flex-col items-center justify-center border border-[#D4A857]/25 bg-[#051024] p-3 lg:col-span-8">
+        {/* Body: Preview + Controls */}
+        <div className="flex min-h-0 flex-1 flex-col overflow-hidden lg:grid lg:grid-cols-12 lg:gap-5 lg:overflow-y-auto lg:p-5">
+          {/* Preview Stage — fills phone width & stays tall enough for accurate finger cropping */}
+          <div className="flex min-h-0 flex-1 flex-col items-center justify-center bg-[#051024] p-2.5 sm:p-3 lg:col-span-8 lg:border lg:border-[#D4A857]/25">
             {isVideo ? (
-              <div className="w-full space-y-3">
+              <div className="w-full space-y-2.5">
                 {objectUrl && (
                   <video
                     ref={videoRef}
@@ -750,10 +993,10 @@ export function MediaMiniEditorModal({
                     }}
                     onPlay={() => setVideoPlaying(true)}
                     onPause={() => setVideoPlaying(false)}
-                    className="max-h-[340px] w-full bg-black object-contain"
+                    className="mx-auto max-h-[42svh] w-full bg-black object-contain lg:max-h-[360px]"
                   />
                 )}
-                <div className="flex flex-wrap items-center gap-3 text-xs">
+                <div className="flex items-center gap-2.5 text-xs">
                   <button
                     type="button"
                     onClick={() => {
@@ -768,10 +1011,10 @@ export function MediaMiniEditorModal({
                         v.pause();
                       }
                     }}
-                    className="inline-flex items-center gap-1.5 rounded-sm border border-[#D4A857]/40 bg-[#0B1F3D] px-3 py-1.5 text-[#EED084] hover:border-[#EED084]"
+                    className="inline-flex min-h-[40px] shrink-0 items-center gap-1.5 rounded-sm border border-[#D4A857]/40 bg-[#0B1F3D] px-3 py-1.5 text-[#EED084]"
                   >
                     {videoPlaying ? <Pause className="h-3.5 w-3.5" /> : <Play className="h-3.5 w-3.5" />}
-                    {videoPlaying ? 'Pause' : 'Preview'}
+                    {videoPlaying ? 'Pause' : 'Play'}
                   </button>
                   <input
                     type="range"
@@ -785,50 +1028,87 @@ export function MediaMiniEditorModal({
                       setCurrentTime(t);
                       if (videoRef.current) videoRef.current.currentTime = t;
                     }}
-                    className="flex-1 accent-[#D4A857]"
+                    className="h-8 flex-1 accent-[#D4A857]"
                   />
-                  <span className="font-mono text-[11px] text-[#C7B897]">
-                    {formatSeconds(currentTime)} / {formatSeconds(videoDuration)}
+                  <span className="shrink-0 font-mono text-[11px] text-[#C7B897]">
+                    {formatSeconds(currentTime)}
                   </span>
                 </div>
               </div>
             ) : (
-              <div className="w-full space-y-2">
-                <canvas
-                  ref={canvasRef}
-                  width={CANVAS_W}
-                  height={CANVAS_H}
-                  onPointerDown={handleCanvasPointerDown}
-                  onPointerMove={handleCanvasPointerMove}
-                  onPointerUp={handleCanvasPointerUp}
-                  onPointerCancel={handleCanvasPointerUp}
-                  className="mx-auto block aspect-[16/10] w-full max-w-[640px] cursor-crosshair touch-none select-none bg-[#051024]"
-                />
+              <div className="flex h-full w-full flex-col items-center justify-center gap-1.5">
+                {!imgMeta && !editorError ? (
+                  <div className="flex h-48 w-full items-center justify-center text-xs text-[#C7B897]">
+                    Loading photo…
+                  </div>
+                ) : (
+                  <canvas
+                    ref={canvasRef}
+                    width={stage.w}
+                    height={stage.h}
+                    style={{ filter: previewFilter }}
+                    onPointerDown={handleCanvasPointerDown}
+                    onPointerMove={handleCanvasPointerMove}
+                    onPointerUp={handleCanvasPointerUp}
+                    onPointerCancel={handleCanvasPointerUp}
+                    className="block max-h-[44svh] w-auto max-w-full cursor-crosshair touch-none select-none bg-[#051024] sm:max-h-[48svh] lg:max-h-[480px]"
+                  />
+                )}
                 <p className="text-center text-[11px] text-[#C7B897]">
-                  Drag corners to resize crop · Drag inside to{' '}
-                  {dragTool === 'crop' ? 'move crop frame' : 'pan image'}
+                  Drag gold corners to crop · Pinch to zoom · Drag inside to{' '}
+                  {dragTool === 'crop' ? 'move frame' : 'pan photo'}
                 </p>
               </div>
             )}
           </div>
 
-          {/* Controls Sidebar */}
-          <div className="space-y-4 text-xs lg:col-span-4">
+          {/* Mobile Tab Strip (< lg, image only) */}
+          {!isVideo && (
+            <div className="grid shrink-0 grid-cols-3 border-y border-[#D4A857]/25 bg-[#06142B] lg:hidden">
+              {(
+                [
+                  { id: 'crop', label: 'Crop', Icon: Crop },
+                  { id: 'rotate', label: 'Rotate', Icon: RotateCw },
+                  { id: 'light', label: 'Light', Icon: Sliders },
+                ] as const
+              ).map(({ id, label, Icon }) => (
+                <button
+                  key={id}
+                  type="button"
+                  onClick={() => setMobileTab(id)}
+                  className={`flex min-h-[44px] items-center justify-center gap-1.5 text-xs font-medium transition-colors ${
+                    mobileTab === id
+                      ? 'border-b-2 border-[#EED084] bg-[#D4A857]/12 text-[#EED084]'
+                      : 'text-[#C7B897]'
+                  }`}
+                >
+                  <Icon className="h-3.5 w-3.5" aria-hidden="true" />
+                  {label}
+                </button>
+              ))}
+            </div>
+          )}
+
+          {/* Controls Area (scrollable, compact on mobile, full sidebar on lg+) */}
+          <div className="shrink-0 overflow-y-auto overscroll-contain border-t border-[#D4A857]/15 bg-[#0B1F3D] p-3.5 text-xs sm:p-4 lg:col-span-4 lg:border-t-0 lg:bg-transparent lg:p-0 lg:space-y-4">
             {editorError && (
-              <div role="alert" className="border border-[#F43F5E]/40 bg-[#F43F5E]/10 p-2.5 text-[11px] text-[#F6EFE0]">
+              <div
+                role="alert"
+                className="mb-3 border border-[#F43F5E]/40 bg-[#F43F5E]/10 p-2.5 text-[11px] text-[#F6EFE0]"
+              >
                 {editorError}
               </div>
             )}
 
             {isVideo ? (
-              <div className="space-y-4">
-                <div className="border border-[#D4A857]/25 bg-[#06142B] p-3.5 space-y-3">
+              <div className="space-y-3">
+                <div className="space-y-2.5 border border-[#D4A857]/25 bg-[#06142B] p-3">
                   <p className="font-mono text-[10px] uppercase tracking-[0.12em] text-[#EED084]">
-                    Trim Start &amp; End
+                    Trim Start &amp; End ({formatSeconds(Math.max(0, trimEnd - trimStart))})
                   </p>
                   <div>
                     <div className="flex justify-between text-[11px] text-[#C7B897]">
-                      <span>Start Time</span>
+                      <span>Start</span>
                       <span className="font-mono text-[#EED084]">{formatSeconds(trimStart)}</span>
                     </div>
                     <input
@@ -842,12 +1122,12 @@ export function MediaMiniEditorModal({
                         setTrimStart(v);
                         if (videoRef.current) videoRef.current.currentTime = v;
                       }}
-                      className="mt-1 w-full accent-[#D4A857]"
+                      className="h-8 w-full accent-[#D4A857]"
                     />
                   </div>
                   <div>
                     <div className="flex justify-between text-[11px] text-[#C7B897]">
-                      <span>End Time</span>
+                      <span>End</span>
                       <span className="font-mono text-[#EED084]">{formatSeconds(trimEnd)}</span>
                     </div>
                     <input
@@ -857,60 +1137,63 @@ export function MediaMiniEditorModal({
                       step={0.1}
                       value={trimEnd}
                       onChange={(e) => setTrimEnd(Number(e.target.value))}
-                      className="mt-1 w-full accent-[#D4A857]"
+                      className="h-8 w-full accent-[#D4A857]"
                     />
                   </div>
-                  <p className="font-mono text-[10px] text-[#C7B897]">
-                    Clip length: {formatSeconds(Math.max(0, trimEnd - trimStart))}
-                  </p>
                 </div>
 
-                <div className="border border-[#D4A857]/25 bg-[#06142B] p-3.5 space-y-2.5">
-                  <p className="font-mono text-[10px] uppercase tracking-[0.12em] text-[#EED084]">
-                    Poster Frame Selection
-                  </p>
+                <div className="space-y-2 border border-[#D4A857]/25 bg-[#06142B] p-3">
                   <button
                     type="button"
                     onClick={handleCapturePoster}
-                    className="inline-flex w-full items-center justify-center gap-1.5 rounded-sm border border-[#D4A857]/45 bg-[#0B1F3D] px-3 py-2 text-[11px] font-medium text-[#EED084] hover:border-[#EED084]"
+                    className="inline-flex min-h-[44px] w-full items-center justify-center gap-1.5 rounded-sm border border-[#D4A857]/45 bg-[#0B1F3D] px-3 py-2 text-xs font-medium text-[#EED084]"
                   >
-                    <Camera className="h-3.5 w-3.5" aria-hidden="true" />
-                    Capture Frame as Video Poster
+                    <Camera className="h-4 w-4" aria-hidden="true" />
+                    Capture Frame as Poster
                   </button>
-                  {posterDataUrl ? (
-                    <div className="space-y-1">
-                      <img
-                        src={posterDataUrl}
-                        alt="Selected video poster frame"
-                        className="h-24 w-full border border-[#D4A857]/30 object-cover"
-                      />
-                      <p className="text-[10px] text-[#34D399]">Poster frame captured.</p>
-                    </div>
-                  ) : (
-                    <p className="text-[10px] text-[#C7B897]">
-                      Scrub to any frame and click capture to save a custom hero video poster thumbnail.
-                    </p>
+                  {posterDataUrl && (
+                    <img
+                      src={posterDataUrl}
+                      alt="Selected video poster frame"
+                      className="h-20 w-full border border-[#D4A857]/30 object-cover"
+                    />
                   )}
                 </div>
               </div>
             ) : (
-              <div className="space-y-4">
+              <div className="space-y-3 lg:space-y-4">
                 {/* Crop Aspect Presets */}
-                <div className="border border-[#D4A857]/25 bg-[#06142B] p-3.5 space-y-2">
-                  <p className="flex items-center gap-1.5 font-mono text-[10px] uppercase tracking-[0.12em] text-[#EED084]">
+                <div
+                  className={`${
+                    mobileTab === 'crop' ? 'block' : 'hidden'
+                  } space-y-2.5 border border-[#D4A857]/25 bg-[#06142B] p-3 lg:block lg:p-3.5`}
+                >
+                  <p className="hidden items-center gap-1.5 font-mono text-[10px] uppercase tracking-[0.12em] text-[#EED084] lg:flex">
                     <Crop className="h-3.5 w-3.5" aria-hidden="true" />
                     Aspect Ratio &amp; Mode
                   </p>
-                  <div className="grid grid-cols-5 gap-1">
-                    {(['free', '1:1', '4:3', '4:5', '16:9'] as const).map((preset) => (
+                  <div className="grid grid-cols-5 gap-1.5">
+                    {(['free', '1:1', '4:5', '4:3', '16:9'] as const).map((preset) => (
                       <button
                         key={preset}
                         type="button"
                         onClick={() => {
                           setAspect(preset);
-                          setCrop(computePresetCrop(preset, CANVAS_W, CANVAS_H));
+                          if (imgMeta) {
+                            const bounds = getImageBoundsNorm(
+                              imgMeta.w,
+                              imgMeta.h,
+                              rotation,
+                              stage.w,
+                              stage.h,
+                              zoom,
+                              panX,
+                              panY
+                            );
+                            setCrop(computePresetCrop(preset, stage.w, stage.h, bounds));
+                          }
                         }}
-                        className={`rounded-sm border py-1.5 font-mono text-[10px] uppercase ${
+                        className={`min-h-[40px] rounded-sm border font-mono text-[11px] uppercase ${
                           aspect === preset
                             ? 'border-[#EED084] bg-[#D4A857] font-semibold text-[#06142B]'
                             : 'border-[#D4A857]/25 text-[#C7B897] hover:text-[#F6EFE0]'
@@ -920,80 +1203,96 @@ export function MediaMiniEditorModal({
                       </button>
                     ))}
                   </div>
-                  <div className="grid grid-cols-2 gap-1.5 pt-1">
+                  <div className="grid grid-cols-2 gap-2">
                     <button
                       type="button"
                       onClick={() => setDragTool('crop')}
-                      className={`inline-flex items-center justify-center gap-1 rounded-sm border py-1.5 text-[11px] ${
+                      className={`inline-flex min-h-[42px] items-center justify-center gap-1.5 rounded-sm border text-xs font-medium ${
                         dragTool === 'crop'
                           ? 'border-[#EED084] bg-[#D4A857]/20 text-[#EED084]'
                           : 'border-[#D4A857]/20 text-[#C7B897]'
                       }`}
                     >
-                      <Crop className="h-3 w-3" /> Crop Box
+                      <Crop className="h-3.5 w-3.5" /> Crop Frame
                     </button>
                     <button
                       type="button"
                       onClick={() => setDragTool('pan')}
-                      className={`inline-flex items-center justify-center gap-1 rounded-sm border py-1.5 text-[11px] ${
+                      className={`inline-flex min-h-[42px] items-center justify-center gap-1.5 rounded-sm border text-xs font-medium ${
                         dragTool === 'pan'
                           ? 'border-[#EED084] bg-[#D4A857]/20 text-[#EED084]'
                           : 'border-[#D4A857]/20 text-[#C7B897]'
                       }`}
                     >
-                      <Hand className="h-3 w-3" /> Pan Image
+                      <Hand className="h-3.5 w-3.5" /> Pan Photo
                     </button>
                   </div>
                 </div>
 
                 {/* Transform: Rotate & Flip */}
-                <div className="border border-[#D4A857]/25 bg-[#06142B] p-3.5 space-y-2">
-                  <p className="font-mono text-[10px] uppercase tracking-[0.12em] text-[#EED084]">
+                <div
+                  className={`${
+                    mobileTab === 'rotate' ? 'block' : 'hidden'
+                  } space-y-2 border border-[#D4A857]/25 bg-[#06142B] p-3 lg:block lg:p-3.5`}
+                >
+                  <p className="hidden font-mono text-[10px] uppercase tracking-[0.12em] text-[#EED084] lg:block">
                     Rotate &amp; Flip
                   </p>
-                  <div className="grid grid-cols-4 gap-1.5">
+                  <div className="grid grid-cols-4 gap-2">
                     <button
                       type="button"
-                      onClick={() => setRotation((r) => (((r + 270) % 360) as 0 | 90 | 180 | 270))}
+                      onClick={() => applyRotation(270)}
                       aria-label="Rotate left 90 degrees"
-                      className="inline-flex items-center justify-center rounded-sm border border-[#D4A857]/30 py-2 text-[#EED084] hover:border-[#EED084]"
+                      className="inline-flex min-h-[44px] flex-col items-center justify-center gap-0.5 rounded-sm border border-[#D4A857]/30 text-[10px] text-[#EED084]"
                     >
-                      <RotateCcw className="h-3.5 w-3.5" />
+                      <RotateCcw className="h-4 w-4" />
+                      <span>Left</span>
                     </button>
                     <button
                       type="button"
-                      onClick={() => setRotation((r) => (((r + 90) % 360) as 0 | 90 | 180 | 270))}
+                      onClick={() => applyRotation(90)}
                       aria-label="Rotate right 90 degrees"
-                      className="inline-flex items-center justify-center rounded-sm border border-[#D4A857]/30 py-2 text-[#EED084] hover:border-[#EED084]"
+                      className="inline-flex min-h-[44px] flex-col items-center justify-center gap-0.5 rounded-sm border border-[#D4A857]/30 text-[10px] text-[#EED084]"
                     >
-                      <RotateCw className="h-3.5 w-3.5" />
+                      <RotateCw className="h-4 w-4" />
+                      <span>Right</span>
                     </button>
                     <button
                       type="button"
                       onClick={() => setFlipH((f) => !f)}
                       aria-label="Flip horizontally"
-                      className={`inline-flex items-center justify-center rounded-sm border py-2 ${
-                        flipH ? 'border-[#EED084] bg-[#D4A857]/20 text-[#EED084]' : 'border-[#D4A857]/30 text-[#C7B897]'
+                      className={`inline-flex min-h-[44px] flex-col items-center justify-center gap-0.5 rounded-sm border text-[10px] ${
+                        flipH
+                          ? 'border-[#EED084] bg-[#D4A857]/20 text-[#EED084]'
+                          : 'border-[#D4A857]/30 text-[#C7B897]'
                       }`}
                     >
-                      <FlipHorizontal className="h-3.5 w-3.5" />
+                      <FlipHorizontal className="h-4 w-4" />
+                      <span>Flip H</span>
                     </button>
                     <button
                       type="button"
                       onClick={() => setFlipV((f) => !f)}
                       aria-label="Flip vertically"
-                      className={`inline-flex items-center justify-center rounded-sm border py-2 ${
-                        flipV ? 'border-[#EED084] bg-[#D4A857]/20 text-[#EED084]' : 'border-[#D4A857]/30 text-[#C7B897]'
+                      className={`inline-flex min-h-[44px] flex-col items-center justify-center gap-0.5 rounded-sm border text-[10px] ${
+                        flipV
+                          ? 'border-[#EED084] bg-[#D4A857]/20 text-[#EED084]'
+                          : 'border-[#D4A857]/30 text-[#C7B897]'
                       }`}
                     >
-                      <FlipVertical className="h-3.5 w-3.5" />
+                      <FlipVertical className="h-4 w-4" />
+                      <span>Flip V</span>
                     </button>
                   </div>
                 </div>
 
                 {/* Zoom & Light Adjustments */}
-                <div className="border border-[#D4A857]/25 bg-[#06142B] p-3.5 space-y-3">
-                  <p className="flex items-center gap-1.5 font-mono text-[10px] uppercase tracking-[0.12em] text-[#EED084]">
+                <div
+                  className={`${
+                    mobileTab === 'light' ? 'block' : 'hidden'
+                  } space-y-2 border border-[#D4A857]/25 bg-[#06142B] p-3 lg:block lg:p-3.5`}
+                >
+                  <p className="hidden items-center gap-1.5 font-mono text-[10px] uppercase tracking-[0.12em] text-[#EED084] lg:flex">
                     <Sliders className="h-3.5 w-3.5" aria-hidden="true" />
                     Zoom, Brightness &amp; Contrast
                   </p>
@@ -1009,7 +1308,7 @@ export function MediaMiniEditorModal({
                       step={0.05}
                       value={zoom}
                       onChange={(e) => setZoom(Number(e.target.value))}
-                      className="mt-1 w-full accent-[#D4A857]"
+                      className="h-8 w-full accent-[#D4A857]"
                     />
                   </div>
                   <div>
@@ -1024,7 +1323,7 @@ export function MediaMiniEditorModal({
                       step={2}
                       value={brightness}
                       onChange={(e) => setBrightness(Number(e.target.value))}
-                      className="mt-1 w-full accent-[#D4A857]"
+                      className="h-8 w-full accent-[#D4A857]"
                     />
                   </div>
                   <div>
@@ -1039,7 +1338,7 @@ export function MediaMiniEditorModal({
                       step={2}
                       value={contrast}
                       onChange={(e) => setContrast(Number(e.target.value))}
-                      className="mt-1 w-full accent-[#D4A857]"
+                      className="h-8 w-full accent-[#D4A857]"
                     />
                   </div>
                   {contextHint === 'hero' && (
@@ -1049,7 +1348,7 @@ export function MediaMiniEditorModal({
                         setBrightness(130);
                         setContrast(112);
                       }}
-                      className="w-full rounded-sm border border-[#D4A857]/40 bg-[#0B1F3D] px-2.5 py-1.5 text-[11px] font-medium text-[#EED084] hover:border-[#EED084]"
+                      className="min-h-[40px] w-full rounded-sm border border-[#D4A857]/40 bg-[#0B1F3D] px-2.5 py-1.5 text-[11px] font-medium text-[#EED084]"
                     >
                       Lift Dark Studio Photo (130% / 112%)
                     </button>
@@ -1060,45 +1359,47 @@ export function MediaMiniEditorModal({
           </div>
         </div>
 
-        {/* Footer Actions */}
-        <div className="flex flex-wrap items-center justify-between gap-2.5 border-t border-[#D4A857]/25 bg-[#051024] px-5 py-3.5 text-xs">
-          <div className="flex items-center gap-2">
-            <button
-              type="button"
-              disabled={busy}
-              onClick={handleReset}
-              className="inline-flex items-center gap-1.5 rounded-sm border border-[#D4A857]/30 px-3 py-2 text-[#C7B897] hover:text-[#F6EFE0] disabled:opacity-50"
-            >
-              <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
-              Reset
-            </button>
-            <button
-              type="button"
-              disabled={busy}
-              onClick={() => onConfirm({ file, bypassed: true })}
-              className="rounded-sm border border-[#10B981]/50 bg-[#10B981]/10 px-3.5 py-2 font-medium text-[#34D399] hover:bg-[#10B981]/20 disabled:opacity-50"
-            >
-              Use Original (Bypass)
-            </button>
-          </div>
-          <div className="flex items-center gap-2">
-            <button
-              type="button"
-              disabled={busy}
-              onClick={onCancel}
-              className="rounded-sm border border-[#D4A857]/25 px-3.5 py-2 text-[#C7B897] hover:text-[#F6EFE0] disabled:opacity-50"
-            >
-              Cancel
-            </button>
-            <button
-              type="button"
-              disabled={busy || (!isVideo && !imgLoaded)}
-              onClick={isVideo ? handleApplyVideo : handleApplyImage}
-              className="inline-flex items-center gap-1.5 rounded-sm bg-[#D4A857] px-4 py-2 font-semibold text-[#06142B] hover:bg-[#EED084] disabled:opacity-50"
-            >
-              <Check className="h-3.5 w-3.5" aria-hidden="true" />
-              {busy ? 'Processing…' : isVideo ? 'Apply & Save Video' : 'Crop & Save'}
-            </button>
+        {/* Sticky Thumb-Friendly Footer */}
+        <div className="shrink-0 border-t border-[#D4A857]/25 bg-[#051024] px-3.5 pt-3 pb-[calc(0.75rem+env(safe-area-inset-bottom,0px))] text-xs sm:px-5 sm:py-3.5">
+          <div className="grid grid-cols-2 gap-2 sm:flex sm:items-center sm:justify-between">
+            <div className="contents sm:flex sm:items-center sm:gap-2">
+              <button
+                type="button"
+                disabled={busy}
+                onClick={handleReset}
+                className="inline-flex min-h-[44px] items-center justify-center gap-1.5 rounded-sm border border-[#D4A857]/30 px-3 py-2 text-[#C7B897] hover:text-[#F6EFE0] disabled:opacity-50"
+              >
+                <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
+                Reset
+              </button>
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => onConfirm({ file, bypassed: true })}
+                className="inline-flex min-h-[44px] items-center justify-center rounded-sm border border-[#10B981]/50 bg-[#10B981]/10 px-3 py-2 font-medium text-[#34D399] hover:bg-[#10B981]/20 disabled:opacity-50"
+              >
+                Use Original
+              </button>
+            </div>
+            <div className="contents sm:flex sm:items-center sm:gap-2">
+              <button
+                type="button"
+                disabled={busy}
+                onClick={onCancel}
+                className="inline-flex min-h-[44px] items-center justify-center rounded-sm border border-[#D4A857]/25 px-3 py-2 text-[#C7B897] hover:text-[#F6EFE0] disabled:opacity-50"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={busy || (!isVideo && !imgMeta)}
+                onClick={isVideo ? handleApplyVideo : handleApplyImage}
+                className="inline-flex min-h-[44px] items-center justify-center gap-1.5 rounded-sm bg-[#D4A857] px-4 py-2 font-semibold text-[#06142B] hover:bg-[#EED084] disabled:opacity-50"
+              >
+                <Check className="h-4 w-4" aria-hidden="true" />
+                {busy ? 'Saving…' : isVideo ? 'Save Video' : 'Crop & Save'}
+              </button>
+            </div>
           </div>
         </div>
       </div>
