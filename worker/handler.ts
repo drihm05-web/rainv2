@@ -149,11 +149,14 @@ function writeEdgeCacheJson(
   if (ctx?.waitUntil) ctx.waitUntil(p);
 }
 
-async function purgeEdgePublicHtmlCaches(ctx?: CfExecutionContext): Promise<void> {
+async function purgeEdgePublicHtmlCaches(
+  ctx?: CfExecutionContext,
+  includeCmsCacheUrl = true
+): Promise<void> {
   const cache = getEdgeCacheStorage();
   if (!cache) return;
   const ops = [
-    cache.delete(EDGE_CMS_CACHE_URL).catch(() => {}),
+    ...(includeCmsCacheUrl ? [cache.delete(EDGE_CMS_CACHE_URL).catch(() => {})] : []),
     ...Array.from(PUBLIC_SSR_CACHE_ROUTES).map((route) =>
       cache.delete(`${EDGE_SSR_HTML_CACHE_PREFIX}${route}`).catch(() => {})
     ),
@@ -1495,9 +1498,10 @@ async function persistEdgeCmsDetailed(
 
   const ok = dbSaved || kvSaved;
   if (ok) {
-    // Only update caches after persistence succeeds so failed saves never poison reads
+    // Only update caches after persistence succeeds so failed saves never poison reads.
+    // Skip deleting EDGE_CMS_CACHE_URL because writeEdgeCacheJson overwrites it right below.
     memCmsCache = { data: updated, expiresAt: Date.now() + 60_000 };
-    void purgeEdgePublicHtmlCaches(ctx);
+    void purgeEdgePublicHtmlCaches(ctx, false);
     writeEdgeCacheJson(EDGE_CMS_CACHE_URL, updated, 600, ctx);
   }
   return ok ? { ok: true } : { ok: false, error: dbError };
@@ -2322,8 +2326,9 @@ function warmEdgeMediaCache(
 const STUDIO_MEDIA_BUCKET = 'studio-media';
 let studioMediaBucketEnsured = false;
 
-async function ensureStudioMediaBucket(env: CloudflareEnv): Promise<void> {
-  if (studioMediaBucketEnsured || !hasSupabaseService(env)) return;
+async function ensureStudioMediaBucket(env: CloudflareEnv): Promise<boolean> {
+  if (studioMediaBucketEnsured) return true;
+  if (!hasSupabaseService(env)) return false;
   const res = await fetchWithTimeout(
     sbUrl(env, '/storage/v1/bucket'),
     {
@@ -2339,20 +2344,25 @@ async function ensureStudioMediaBucket(env: CloudflareEnv): Promise<void> {
   ).catch(() => null);
   if (res && (res.ok || res.status === 409)) {
     studioMediaBucketEnsured = true;
-  } else if (res) {
+    return true;
+  }
+  if (res) {
     const txt = await res.text().catch(() => '');
     if (/already exists|duplicate/i.test(txt)) {
       studioMediaBucketEnsured = true;
+      return true;
     }
   }
+  return false;
 }
 
 async function uploadAssetToSupabaseStorage(
   env: CloudflareEnv,
   fileName: string,
   mime: string,
-  bytes: Uint8Array
-): Promise<boolean> {
+  bytes: Uint8Array,
+  allowBucketEnsure = true
+): Promise<{ ok: boolean; subrequests: number }> {
   const objectUrl = sbUrl(
     env,
     `/storage/v1/object/${STUDIO_MEDIA_BUCKET}/${encodeURIComponent(fileName)}`
@@ -2372,19 +2382,22 @@ async function uploadAssetToSupabaseStorage(
       12000
     ).catch(() => null);
 
+  let used = 1;
   let res = await attempt();
   if (res && res.ok) {
     studioMediaBucketEnsured = true;
-    return true;
+    return { ok: true, subrequests: used };
   }
-  if (res && (res.status === 400 || res.status === 404)) {
+  if (allowBucketEnsure && !studioMediaBucketEnsured && res && (res.status === 400 || res.status === 404)) {
     await ensureStudioMediaBucket(env);
+    used++;
     res = await attempt();
+    used++;
     if (res && res.ok) {
-      return true;
+      return { ok: true, subrequests: used };
     }
   }
-  return false;
+  return { ok: false, subrequests: used };
 }
 
 async function fetchAssetFromSupabaseStorage(
@@ -2407,32 +2420,50 @@ async function fetchAssetFromSupabaseStorage(
 async function persistEdgeMediaAsset(
   env: CloudflareEnv,
   dataUri: string,
-  ctx?: CfExecutionContext
-): Promise<string | null> {
-  if (!hasSupabaseService(env)) return null;
-  if (!dataUri.startsWith('data:')) return null;
+  ctx?: CfExecutionContext,
+  options: {
+    warmCache?: boolean;
+    tryStorage?: boolean;
+    allowBucketEnsure?: boolean;
+  } = {}
+): Promise<{ url: string | null; storageOk: boolean; subrequests: number }> {
+  const { warmCache = true, tryStorage = true, allowBucketEnsure = true } = options;
+  if (!hasSupabaseService(env)) return { url: null, storageOk: false, subrequests: 0 };
+  if (!dataUri.startsWith('data:')) return { url: null, storageOk: false, subrequests: 0 };
   const parsed = parseDataUri(dataUri);
-  if (!parsed || parsed.bytes.byteLength === 0) return null;
+  if (!parsed || parsed.bytes.byteLength === 0) {
+    return { url: null, storageOk: false, subrequests: 0 };
+  }
 
   const hash = await computeSha256ShortHex(parsed.bytes);
   const ext = extForDataUri(dataUri);
   const fileName = `asset-${hash}${ext}`;
   const assetUrl = `/api/media/${fileName}?v=${hash}`;
+  let subrequests = 0;
 
   // Prefer fast binary storage in Supabase Storage (no JSONB bloat or Postgres statement timeout)
-  const storedInBucket = await uploadAssetToSupabaseStorage(
-    env,
-    fileName,
-    parsed.mime,
-    parsed.bytes
-  );
-  if (storedInBucket) {
-    warmEdgeMediaCache(assetUrl, parsed.mime, parsed.bytes, ctx);
-    return assetUrl;
+  if (tryStorage) {
+    const uploadRes = await uploadAssetToSupabaseStorage(
+      env,
+      fileName,
+      parsed.mime,
+      parsed.bytes,
+      allowBucketEnsure
+    );
+    subrequests += uploadRes.subrequests;
+    if (uploadRes.ok) {
+      if (warmCache) {
+        warmEdgeMediaCache(assetUrl, parsed.mime, parsed.bytes, ctx);
+        subrequests++;
+      }
+      return { url: assetUrl, storageOk: true, subrequests };
+    }
   }
 
   // Fallback to studio_cms row only for compact payloads (<= 4 MB data URI)
-  if (dataUri.length > 4 * 1024 * 1024) return null;
+  if (dataUri.length > 4 * 1024 * 1024) {
+    return { url: null, storageOk: false, subrequests };
+  }
 
   const res = await fetchWithTimeout(
     sbUrl(env, '/rest/v1/studio_cms?on_conflict=id'),
@@ -2447,11 +2478,15 @@ async function persistEdgeMediaAsset(
     },
     14000
   ).catch(() => null);
+  subrequests++;
 
-  if (!res || !res.ok) return null;
+  if (!res || !res.ok) return { url: null, storageOk: false, subrequests };
 
-  warmEdgeMediaCache(assetUrl, parsed.mime, parsed.bytes, ctx);
-  return assetUrl;
+  if (warmCache) {
+    warmEdgeMediaCache(assetUrl, parsed.mime, parsed.bytes, ctx);
+    subrequests++;
+  }
+  return { url: assetUrl, storageOk: false, subrequests };
 }
 
 async function migrateCmsDataUrisToAssets(
@@ -2479,18 +2514,49 @@ async function migrateCmsDataUrisToAssets(
 
   const uniqueUris = Array.from(new Set(rawUrls));
   const resolvedMap = new Map<string, string>();
-  const BATCH_SIZE = 3;
+  // Leave ample headroom under Cloudflare Free's 50-subrequest limit
+  // (fetchEdgeCmsWithMeta <= 3, persistEdgeCms + cache purge <= 12 -> 35 remaining; cap migration at 28)
+  let subrequestBudget = 28;
 
-  for (let i = 0; i < uniqueUris.length; i += BATCH_SIZE) {
-    const chunk = uniqueUris.slice(i, i + BATCH_SIZE);
-    await Promise.all(
-      chunk.map(async (uri) => {
-        const assetUrl = await persistEdgeMediaAsset(env, uri, ctx);
-        if (assetUrl) {
-          resolvedMap.set(uri, assetUrl);
-        }
-      })
+  if (!studioMediaBucketEnsured && subrequestBudget > 2) {
+    await ensureStudioMediaBucket(env);
+    subrequestBudget--;
+  }
+
+  // Probe the first asset sequentially so if Storage isn't usable, remaining items skip straight to DB fallback
+  const firstUri = uniqueUris[0]!;
+  const firstRes = await persistEdgeMediaAsset(env, firstUri, ctx, {
+    warmCache: false,
+    tryStorage: true,
+    allowBucketEnsure: false,
+  });
+  subrequestBudget -= firstRes.subrequests;
+  if (!firstRes.url) {
+    return cms;
+  }
+  resolvedMap.set(firstUri, firstRes.url);
+  const useStorage = firstRes.storageOk;
+
+  const BATCH_SIZE = 3;
+  for (let i = 1; i < uniqueUris.length; i += BATCH_SIZE) {
+    if (subrequestBudget <= 0) break;
+    const maxCount = Math.min(BATCH_SIZE, subrequestBudget);
+    const chunk = uniqueUris.slice(i, i + maxCount);
+    const results = await Promise.all(
+      chunk.map((uri) =>
+        persistEdgeMediaAsset(env, uri, ctx, {
+          warmCache: false,
+          tryStorage: useStorage,
+          allowBucketEnsure: false,
+        }).then((r) => ({ uri, ...r }))
+      )
     );
+    for (const r of results) {
+      subrequestBudget -= r.subrequests;
+      if (r.url) {
+        resolvedMap.set(r.uri, r.url);
+      }
+    }
   }
 
   if (resolvedMap.size === 0) return cms;
@@ -4731,10 +4797,14 @@ Return ONLY the raw JSON object.`,
       if (keyIssue && hasSupabaseService(env)) {
         return jsonResponse({ error: keyIssue }, 502);
       }
-      const assetUrl = await persistEdgeMediaAsset(env, raw, ctx);
+      const assetResult = await persistEdgeMediaAsset(env, raw, ctx, {
+        warmCache: true,
+        tryStorage: true,
+        allowBucketEnsure: true,
+      });
       return jsonResponse(
         {
-          url: assetUrl || raw,
+          url: assetResult.url || raw,
           originalName: String(body.originalName || 'media').slice(0, 80),
           kind: isVideo ? 'video' : isPdf ? 'pdf' : 'image',
         },
