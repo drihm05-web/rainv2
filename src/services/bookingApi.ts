@@ -384,6 +384,52 @@ export async function uploadAdminMedia(
   return readJson(res);
 }
 
+export interface AiCaptionResult {
+  title: string;
+  category: string;
+  alt: string;
+  description: string;
+  fallback?: boolean;
+}
+
+export async function requestAiCaption(
+  imageBase64: string,
+  categories: string[],
+  originalName?: string
+): Promise<AiCaptionResult> {
+  const fallbackCategory = categories.includes('Main') ? 'Main' : categories[0] || 'Main';
+  const fallback: AiCaptionResult = {
+    title: 'Custom Tattoo Artwork',
+    category: fallbackCategory,
+    alt: 'Custom tattoo design by RainSmiles Ink Midrand',
+    description:
+      'Custom tattoo artwork crafted at RainSmiles Ink in Midrand, Johannesburg. Reach out for a consultation to plan your next piece.',
+    fallback: true,
+  };
+  try {
+    const res = await fetch('/api/ai-caption', {
+      method: 'POST',
+      headers: MUTATION_HEADERS,
+      credentials: 'same-origin',
+      body: JSON.stringify({ imageBase64, categories, originalName }),
+    });
+    if (!res.ok) return fallback;
+    const data = (await res.json()) as Partial<AiCaptionResult>;
+    return {
+      title: String(data.title || '').trim() || fallback.title,
+      category:
+        data.category && categories.includes(data.category)
+          ? data.category
+          : fallbackCategory,
+      alt: String(data.alt || '').trim() || fallback.alt,
+      description: String(data.description || '').trim() || fallback.description,
+      fallback: Boolean(data.fallback),
+    };
+  } catch {
+    return fallback;
+  }
+}
+
 // --- Client Account Auth & Portal APIs ---
 
 export interface ClientRegisterPayload {

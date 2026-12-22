@@ -8,21 +8,17 @@ export function HeroLogoTattooIntro() {
           <div className="relative h-full w-full">
             <picture className="block h-full w-full">
               <source
-                media="(max-width: 640px)"
-                srcSet="/assets/rainsmiles-flower-icon-272.webp"
-                type="image/webp"
-              />
-              <source
-                srcSet="/assets/rainsmiles-flower-icon-544.webp"
+                srcSet="/assets/rainsmiles-flower-icon-272.webp 272w, /assets/rainsmiles-flower-icon-544.webp 544w"
+                sizes="(max-width: 640px) 177px, 266px"
                 type="image/webp"
               />
               <img
                 src="/assets/rainsmiles-flower-icon.png"
                 alt={`${BUSINESS_CONFIG.brandName} emblem`}
-                width={310}
-                height={224}
+                width={272}
+                height={196}
+                loading="eager"
                 decoding="async"
-                fetchPriority="high"
                 className="h-full w-full object-contain object-left"
               />
             </picture>

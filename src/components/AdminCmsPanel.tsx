@@ -9,6 +9,7 @@ import {
   Plus,
   RotateCcw,
   Save,
+  Sparkles,
   Trash2,
 } from 'lucide-react';
 import { useCms } from '../context/CmsContext.tsx';
@@ -30,9 +31,15 @@ import type {
   MediaEditorContextHint,
   MediaMiniEditorResult,
 } from './MediaMiniEditorModal.tsx';
+import { compressImageForUpload } from '../utils/imageCompress.ts';
 
 const MediaMiniEditorModal = lazy(() =>
   import('./MediaMiniEditorModal.tsx').then((m) => ({ default: m.MediaMiniEditorModal }))
+);
+const BulkPortfolioUploadPanel = lazy(() =>
+  import('./BulkPortfolioUploadPanel.tsx').then((m) => ({
+    default: m.BulkPortfolioUploadPanel,
+  }))
 );
 
 type CmsSubTab = 'site' | 'settings' | 'scheduling' | 'portfolio' | 'healed' | 'about' | 'faq';
@@ -118,6 +125,7 @@ export function AdminCmsPanel() {
   const [uploadingKey, setUploadingKey] = useState<string | null>(null);
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [showBulkUpload, setShowBulkUpload] = useState(false);
 
   // Category editor inputs
   const [newCategory, setNewCategory] = useState('');
@@ -128,6 +136,7 @@ export function AdminCmsPanel() {
     key: string;
     file: File;
     contextHint: MediaEditorContextHint;
+    mode: 'image' | 'hero' | 'pdf';
     onUrl: (
       url: string,
       meta?: { mimeType: string; originalName: string; posterUrl?: string }
@@ -157,20 +166,30 @@ export function AdminCmsPanel() {
       url: string,
       meta?: { mimeType: string; originalName: string; posterUrl?: string }
     ) => void,
-    posterDataUrl?: string | null
+    posterDataUrl?: string | null,
+    mode: 'image' | 'hero' | 'pdf' = 'image'
   ) => {
     setUploadingKey(key);
     try {
-      const dataUrl = await readFileAsDataUrl(file);
-      const result = await uploadAdminMedia(dataUrl, file.name);
+      const uploadFile =
+        mode !== 'pdf' && IMAGE_MIMES.includes(file.type)
+          ? await compressImageForUpload(
+              file,
+              mode === 'hero'
+                ? { maxWidth: 1280, quality: 0.8 }
+                : { maxWidth: 960, quality: 0.78 }
+            )
+          : file;
+      const dataUrl = await readFileAsDataUrl(uploadFile);
+      const result = await uploadAdminMedia(dataUrl, uploadFile.name);
       let posterUrl: string | undefined;
       if (posterDataUrl) {
         const posterRes = await uploadAdminMedia(posterDataUrl, `${key}-poster.jpg`);
         posterUrl = posterRes.url;
       }
       onUrl(result.url, {
-        mimeType: result.mimeType || file.type,
-        originalName: result.originalName || file.name,
+        mimeType: result.mimeType || uploadFile.type,
+        originalName: result.originalName || uploadFile.name,
         posterUrl,
       });
       setDirty(true);
@@ -224,18 +243,25 @@ export function AdminCmsPanel() {
         key,
         file,
         contextHint: mode === 'hero' ? 'hero' : 'gallery',
+        mode,
         onUrl,
       });
       return;
     }
-    await performUpload(key, file, onUrl, null);
+    await performUpload(key, file, onUrl, null, mode);
   };
 
   const handleConfirmMediaEdit = async (result: MediaMiniEditorResult) => {
     const active = pendingMediaEdit;
     setPendingMediaEdit(null);
     if (!active) return;
-    await performUpload(active.key, result.file, active.onUrl, result.posterDataUrl);
+    await performUpload(
+      active.key,
+      result.file,
+      active.onUrl,
+      result.posterDataUrl,
+      active.mode
+    );
   };
 
   const handleSave = async () => {
@@ -384,6 +410,44 @@ export function AdminCmsPanel() {
       ...prev,
       portfolioItems: [newItem, ...prev.portfolioItems],
     }));
+  };
+
+  const handlePublishBulkBatch = async (entries: PortfolioEntry[]) => {
+    const normalizedCats = Array.from(
+      new Set([
+        'Main',
+        ...draft.portfolioCategories.map((c) => c.trim()).filter(Boolean),
+      ])
+    );
+    const cleanedEntries = entries.map((entry) => ({
+      ...entry,
+      category: normalizedCats.includes(entry.category.trim())
+        ? entry.category.trim()
+        : 'Main',
+    }));
+    const payload: CmsContent = {
+      ...draft,
+      portfolioCategories: normalizedCats,
+      portfolioItems: [
+        ...cleanedEntries,
+        ...draft.portfolioItems.map((item) => ({
+          ...item,
+          category: normalizedCats.includes(item.category.trim())
+            ? item.category.trim()
+            : 'Main',
+        })),
+      ],
+    };
+    const saved = await saveAdminCms(payload);
+    setCmsLocal(saved);
+    setDraft(structuredClone(saved));
+    setDirty(false);
+    setErrorMsg(null);
+    setStatusMsg(
+      `Published ${cleanedEntries.length} new portfolio ${
+        cleanedEntries.length === 1 ? 'piece' : 'pieces'
+      } live.`
+    );
   };
 
   const handleAddHealedItem = () => {
@@ -1401,15 +1465,48 @@ export function AdminCmsPanel() {
               <h2 className="font-display text-base font-semibold text-[#EED084]">
                 Portfolio Posts
               </h2>
-              <button
-                type="button"
-                onClick={handleAddPortfolioItem}
-                className="inline-flex items-center gap-1.5 rounded-sm bg-[#D4A857] px-3.5 py-2 text-xs font-semibold text-[#06142B] hover:bg-[#EED084]"
-              >
-                <Plus className="h-3.5 w-3.5" aria-hidden="true" />
-                Add Portfolio Item
-              </button>
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setShowBulkUpload((v) => !v)}
+                  className={`inline-flex min-h-[40px] items-center gap-1.5 rounded-sm border px-3.5 py-2 text-xs font-semibold transition-colors ${
+                    showBulkUpload
+                      ? 'border-[#EED084] bg-[#D4A857]/15 text-[#EED084]'
+                      : 'border-[#D4A857]/45 bg-[#06142B] text-[#EED084] hover:border-[#EED084]'
+                  }`}
+                >
+                  <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />
+                  {showBulkUpload ? 'Hide Bulk Upload' : 'Bulk Upload'}
+                </button>
+                <button
+                  type="button"
+                  onClick={handleAddPortfolioItem}
+                  className="inline-flex min-h-[40px] items-center gap-1.5 rounded-sm bg-[#D4A857] px-3.5 py-2 text-xs font-semibold text-[#06142B] hover:bg-[#EED084]"
+                >
+                  <Plus className="h-3.5 w-3.5" aria-hidden="true" />
+                  Add Portfolio Item
+                </button>
+              </div>
             </div>
+
+            {showBulkUpload && (
+              <Suspense
+                fallback={
+                  <div className="border border-[#D4A857]/25 bg-[#0B1F3D]/80 p-6 text-center text-xs text-[#C7B897]">
+                    Loading bulk upload tool…
+                  </div>
+                }
+              >
+                <BulkPortfolioUploadPanel
+                  categories={draft.portfolioCategories}
+                  defaultArtist={
+                    draft.scheduling.artists.find((a) => a.active)?.name || 'RainSmiles'
+                  }
+                  onPublishBatch={handlePublishBulkBatch}
+                  onClose={() => setShowBulkUpload(false)}
+                />
+              </Suspense>
+            )}
 
             {draft.portfolioItems.length === 0 ? (
               <div className="border border-[#D4A857]/20 bg-[#0B1F3D]/60 p-8 text-center text-xs text-[#C7B897]">

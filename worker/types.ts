@@ -21,9 +21,14 @@ export interface CfExecutionContext {
   waitUntil(promise: Promise<unknown>): void;
 }
 
+export interface CfAiBinding {
+  run(model: string, inputs: Record<string, unknown>): Promise<unknown>;
+}
+
 export interface CloudflareEnv {
   ASSETS?: CfAssetsFetcher;
   PROFILE_CACHE?: CfKvNamespace;
+  AI?: CfAiBinding;
 
   APP_URL?: string;
   GOOGLE_PLACES_API_KEY?: string;

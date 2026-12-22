@@ -8,11 +8,19 @@ import { fetchBusinessData } from './services/businessData.ts';
 import type { GoogleBusinessProfileData } from './types/studio.ts';
 import { ErrorBoundary } from './components/ErrorBoundary.tsx';
 import { SiteHeader } from './components/SiteHeader.tsx';
-import { SiteFooter } from './components/SiteFooter.tsx';
-import { ConsentBanner } from './components/ConsentBanner.tsx';
 import { ToastProvider } from './components/StatusToast.tsx';
-import { WhatsAppButton } from './components/WhatsAppButton.tsx';
 import { HomePage } from './pages/HomePage.tsx';
+
+// Code-split non-critical shell UI & modals so initial "/" load stays minimal
+const SiteFooter = lazy(() =>
+  import('./components/SiteFooter.tsx').then((m) => ({ default: m.SiteFooter }))
+);
+const ConsentBanner = lazy(() =>
+  import('./components/ConsentBanner.tsx').then((m) => ({ default: m.ConsentBanner }))
+);
+const WhatsAppButton = lazy(() =>
+  import('./components/WhatsAppButton.tsx').then((m) => ({ default: m.WhatsAppButton }))
+);
 
 // Code-split BookingModal (only downloaded when a user clicks Book / Request Quote)
 const BookingModal = lazy(() =>
@@ -231,7 +239,9 @@ function AppShell() {
 
       {!isAdminRoute && (
         <div ref={footerSentinelRef}>
-          <SiteFooter mapsUrl={profile?.googleMapsUri} />
+          <Suspense fallback={null}>
+            <SiteFooter mapsUrl={profile?.googleMapsUri} />
+          </Suspense>
         </div>
       )}
 
@@ -243,7 +253,9 @@ function AppShell() {
             footerVisible ? 'pointer-events-none translate-y-3 opacity-0' : 'opacity-100'
           }`}
         >
-          <WhatsAppButton footerVisible={footerVisible} stacked />
+          <Suspense fallback={null}>
+            <WhatsAppButton footerVisible={footerVisible} stacked />
+          </Suspense>
           <button
             type="button"
             onClick={openBooking}
@@ -266,7 +278,11 @@ function AppShell() {
       )}
 
       {/* Non-blocking POPIA & Cookie Consent Banner (hides while footer is in view) */}
-      {!isAdminRoute && <ConsentBanner footerVisible={footerVisible} />}
+      {!isAdminRoute && (
+        <Suspense fallback={null}>
+          <ConsentBanner footerVisible={footerVisible} />
+        </Suspense>
+      )}
     </div>
   );
 }

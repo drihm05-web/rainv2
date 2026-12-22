@@ -18,6 +18,9 @@ run_worker_first = true
 [vars]
 SUPABASE_URL = "https://macwvrdkhpewuvakapkz.supabase.co"
 
+[ai]
+binding = "AI"
+
 # Optional KV Namespace for 12-24h Google Places API caching (uncomment after creating in dashboard):
 # [[kv_namespaces]]
 # binding = "PROFILE_CACHE"

@@ -1,13 +1,18 @@
-import { useEffect, useState } from 'react';
+import { Suspense, lazy, useEffect, useState } from 'react';
 import { ArrowRight, CalendarCheck, ShieldCheck, Star } from 'lucide-react';
 import { BUSINESS_CONFIG, STUDIO_ASSETS, resolveFastImageSrc } from '../config/business.ts';
 import { useCms } from '../context/CmsContext.tsx';
 import type { GoogleBusinessProfileData } from '../types/studio.ts';
 import { Link } from '../lib/router.tsx';
 import { GoogleRatingStrip } from '../components/GoogleRatingStrip.tsx';
-import { PortfolioShowcase } from '../components/PortfolioShowcase.tsx';
-import { AdSlot } from '../components/AdSlot.tsx';
 import { HeroLogoTattooIntro } from '../components/HeroLogoTattooIntro.tsx';
+
+const PortfolioShowcase = lazy(() =>
+  import('../components/PortfolioShowcase.tsx').then((m) => ({ default: m.PortfolioShowcase }))
+);
+const AdSlot = lazy(() =>
+  import('../components/AdSlot.tsx').then((m) => ({ default: m.AdSlot }))
+);
 
 interface HomePageProps {
   profile: GoogleBusinessProfileData | null;
@@ -165,11 +170,25 @@ export function HomePage({ profile, profileLoading, onOpenBooking }: HomePagePro
             </p>
           </div>
 
-          <PortfolioShowcase onBookStyle={onOpenBooking} />
+          <Suspense
+            fallback={
+              <div className="grid grid-cols-1 gap-5 sm:grid-cols-2 lg:grid-cols-4">
+                {Array.from({ length: 4 }).map((_, i) => (
+                  <div key={i} className="h-[320px] sm:h-[340px] w-full border border-[#D4A857]/15 bg-[#0B1F3D]/60" />
+                ))}
+              </div>
+            }
+          >
+            <PortfolioShowcase onBookStyle={onOpenBooking} />
+          </Suspense>
         </section>
 
-        {/* Conditional AdSense Slot — renders NOTHING if disabled or blank in /admin */}
-        <AdSlot placement="home" slotName="home-mid-editorial" format="horizontal" />
+        {/* Conditional AdSense Slot — renders NOTHING (and skips chunk download) if disabled */}
+        {cms.ads.enabled && (
+          <Suspense fallback={null}>
+            <AdSlot placement="home" slotName="home-mid-editorial" format="horizontal" />
+          </Suspense>
+        )}
 
         {/* Aftercare / Hygiene / Brand Story / EFT Deposit Teasers */}
         <section className="mt-12 grid grid-cols-1 gap-6 md:grid-cols-4">

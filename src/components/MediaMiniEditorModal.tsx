@@ -21,6 +21,7 @@ import {
   Sliders,
   X,
 } from 'lucide-react';
+import { hasCanvasTransparentPixels } from '../utils/imageCompress.ts';
 
 export interface MediaMiniEditorResult {
   file: File;
@@ -64,7 +65,10 @@ const ASPECT_VALUES: Record<AspectPreset, number | null> = {
 };
 
 const MAX_WORKING_EDGE = 2048;
-const MAX_EXPORT_EDGE = 1600;
+const PORTFOLIO_MAX_WIDTH = 960;
+const HERO_MAX_WIDTH = 1280;
+const PORTFOLIO_JPEG_QUALITY = 0.78;
+const HERO_JPEG_QUALITY = 0.8;
 const MIN_CROP_NORM = 0.14;
 const TOUCH_HIT_RADIUS_CSS_PX = 34;
 
@@ -740,9 +744,14 @@ export function MediaMiniEditorModal({
       const cw = crop.w * stage.w;
       const ch = crop.h * stage.h;
 
+      const isHero = contextHint === 'hero';
+      const targetMaxWidth = isHero ? HERO_MAX_WIDTH : PORTFOLIO_MAX_WIDTH;
+      const targetQuality = isHero ? HERO_JPEG_QUALITY : PORTFOLIO_JPEG_QUALITY;
+
       const idealMultiplier = Math.max(1, Math.min(3.5, 1 / previewScale));
-      const maxEdge = Math.max(cw * idealMultiplier, ch * idealMultiplier);
-      const finalMultiplier = maxEdge > MAX_EXPORT_EDGE ? MAX_EXPORT_EDGE / Math.max(cw, ch) : idealMultiplier;
+      const exportWidth = cw * idealMultiplier;
+      const finalMultiplier =
+        exportWidth > targetMaxWidth ? targetMaxWidth / cw : idealMultiplier;
 
       const outW = Math.max(120, Math.round(cw * finalMultiplier));
       const outH = Math.max(120, Math.round(ch * finalMultiplier));
@@ -753,9 +762,16 @@ export function MediaMiniEditorModal({
       const outCtx = outCanvas.getContext('2d');
       if (!outCtx) throw new Error('Canvas export is unavailable in this browser.');
 
+      // Preserve PNG only if the source PNG actually contains transparent pixels;
+      // otherwise encode as JPEG (never 'image/webp' due to iOS Safari fallback to PNG).
+      const preserveAlpha =
+        file.type === 'image/png' &&
+        hasCanvasTransparentPixels(loaded.source, loaded.width, loaded.height);
+      const outMime = preserveAlpha ? 'image/png' : 'image/jpeg';
+
       outCtx.imageSmoothingEnabled = true;
       outCtx.imageSmoothingQuality = 'high';
-      outCtx.fillStyle = file.type === 'image/png' ? 'rgba(0,0,0,0)' : '#ffffff';
+      outCtx.fillStyle = preserveAlpha ? 'rgba(0,0,0,0)' : '#ffffff';
       outCtx.fillRect(0, 0, outW, outH);
 
       const hasExportFilter = supportsCanvasFilter(outCtx);
@@ -774,14 +790,14 @@ export function MediaMiniEditorModal({
         applyBrightnessContrastLUT(outCtx, outW, outH, brightness, contrast);
       }
 
-      const outMime = file.type === 'image/png' ? 'image/png' : 'image/jpeg';
       const ext = outMime === 'image/png' ? '.png' : '.jpg';
-      let blob: Blob | null = await new Promise((resolve) =>
-        outCanvas.toBlob((b) => resolve(b), outMime, outMime === 'image/jpeg' ? 0.88 : undefined)
+      const blob: Blob | null = await new Promise((resolve) =>
+        outCanvas.toBlob(
+          (b) => resolve(b),
+          outMime,
+          outMime === 'image/jpeg' ? targetQuality : undefined
+        )
       );
-      if (blob && blob.size > 3.5 * 1024 * 1024 && outMime === 'image/jpeg') {
-        blob = await new Promise((resolve) => outCanvas.toBlob((b) => resolve(b), 'image/jpeg', 0.78));
-      }
       if (!blob) throw new Error('Could not export edited image.');
 
       const baseName = file.name.replace(/\.[^.]+$/, '') || 'edited-media';

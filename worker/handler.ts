@@ -1984,9 +1984,14 @@ async function handleEdgeRequestInner(
         fetchEdgeGoogleProfileWithMeta(env, false, _ctx),
         fetchEdgeCmsWithMeta(env, _ctx),
       ]);
-      const html = injectSsrHtml(template, pathname, baseUrl, profileMeta.data, cmsMeta.cms, {
+      const rawHtml = injectSsrHtml(template, pathname, baseUrl, profileMeta.data, cmsMeta.cms, {
         embedCmsSnapshot: cmsMeta.isLive,
       });
+      // Emit a matching preload hint for Vite's hashed main stylesheet without altering SSR fallback markup
+      const html = rawHtml.replace(
+        /<link rel="stylesheet" crossorigin href="(\/assets\/[^"]+\.css)">/,
+        '<link rel="preload" as="style" crossorigin href="$1" />\n    <link rel="stylesheet" crossorigin href="$1">'
+      );
       const status = getRouteStatusCode(pathname);
       const isSafeToCacheHtml =
         canEdgeCacheHtml && status === 200 && cmsMeta.isLive && profileMeta.cacheable;
@@ -2305,12 +2310,16 @@ async function handleApiInner(
     if (!media) {
       return jsonResponse({ error: 'Media not found.' }, 404);
     }
+    const isVersioned = Boolean(url.searchParams.get('v'));
+    const cacheControl = isVersioned
+      ? 'public, max-age=31536000, immutable'
+      : 'public, max-age=86400, stale-while-revalidate=604800';
     const etag = `"${mediaName}-${media.bytes.byteLength}"`;
     if (request.headers.get('if-none-match') === etag) {
       return new Response(null, {
         status: 304,
         headers: {
-          'Cache-Control': 'public, max-age=86400, stale-while-revalidate=604800',
+          'Cache-Control': cacheControl,
           ETag: etag,
         },
       });
@@ -2320,7 +2329,7 @@ async function handleApiInner(
       headers: {
         'Content-Type': media.mime,
         'Content-Length': String(media.bytes.byteLength),
-        'Cache-Control': 'public, max-age=86400, stale-while-revalidate=604800',
+        'Cache-Control': cacheControl,
         ETag: etag,
       },
     });
@@ -3689,6 +3698,171 @@ async function handleApiInner(
     return jsonResponse({ ok: true }, 200, {
       'Set-Cookie': makeCookie(SESSION_COOKIE_NAME, '', 0),
     });
+  }
+
+  // --- Protected AI Caption Route (Cloudflare Workers AI — Llama 4 Scout) ---
+  if (pathname === '/api/ai-caption' && request.method === 'POST') {
+    const session = await getAdminSession(request, env);
+    if (!session) return jsonResponse({ error: 'Authentication required.' }, 401);
+    if (
+      parseCookies(request.headers.get('cookie'))[SESSION_COOKIE_NAME] &&
+      !hasValidCsrfOrigin(request)
+    ) {
+      return jsonResponse({ error: 'Request origin verification failed.' }, 403);
+    }
+
+    const body = (await request.json().catch(() => ({}))) as {
+      imageBase64?: unknown;
+      base64Data?: unknown;
+      categories?: unknown;
+      originalName?: unknown;
+    };
+
+    const rawImage = String(body.imageBase64 ?? body.base64Data ?? '').trim();
+    if (!/^data:image\/(jpeg|jpg|png|webp);base64,/i.test(rawImage)) {
+      return jsonResponse(
+        { error: 'Please provide a valid base64 JPG, PNG, or WebP image data URI.' },
+        400
+      );
+    }
+
+    const imgBytes = base64ToBytes(rawImage);
+    if (imgBytes.length === 0 || imgBytes.length > 5 * 1024 * 1024) {
+      return jsonResponse({ error: 'Image must be between 1 byte and 5 MB.' }, 400);
+    }
+
+    const rawCategories = Array.isArray(body.categories) ? body.categories : [];
+    const categories = Array.from(
+      new Set(
+        rawCategories
+          .map((c) => String(c || '').replace(/[\r\n\t]+/g, ' ').trim().slice(0, 60))
+          .filter(Boolean)
+      )
+    ).slice(0, 30);
+    if (categories.length === 0) {
+      categories.push('Main');
+    }
+
+    const defaultCategory = categories.includes('Main') ? 'Main' : categories[0]!;
+    const cleanText = (val: unknown, maxLen: number): string =>
+      String(val ?? '')
+        .replace(/[\u0000-\u001F\u007F]+/g, ' ')
+        .replace(/\s+/g, ' ')
+        .trim()
+        .slice(0, maxLen);
+
+    const buildFallback = () => ({
+      title: 'Custom Tattoo Artwork',
+      category: defaultCategory,
+      alt: 'Custom tattoo design by RainSmiles Ink Midrand',
+      description:
+        'Custom tattoo artwork crafted at RainSmiles Ink in Midrand, Johannesburg. Reach out for a consultation to plan your next piece.',
+      fallback: true,
+    });
+
+    const matchCategory = (candidate: string): string => {
+      const cleaned = candidate.trim().toLowerCase();
+      if (!cleaned) return defaultCategory;
+      const exact = categories.find((c) => c.toLowerCase() === cleaned);
+      if (exact) return exact;
+      const partial = categories.find(
+        (c) => c.toLowerCase().includes(cleaned) || cleaned.includes(c.toLowerCase())
+      );
+      return partial || defaultCategory;
+    };
+
+    const parseAiJson = (rawOutput: unknown): Record<string, unknown> | null => {
+      if (!rawOutput) return null;
+      const root =
+        typeof rawOutput === 'object' && rawOutput !== null && 'response' in rawOutput
+          ? (rawOutput as { response?: unknown }).response
+          : rawOutput;
+      if (root && typeof root === 'object' && !Array.isArray(root)) {
+        return root as Record<string, unknown>;
+      }
+      if (typeof root !== 'string') return null;
+      let text = root.trim();
+      text = text.replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/i, '').trim();
+      const firstBrace = text.indexOf('{');
+      const lastBrace = text.lastIndexOf('}');
+      if (firstBrace !== -1 && lastBrace > firstBrace) {
+        text = text.slice(firstBrace, lastBrace + 1);
+      }
+      try {
+        const parsed = JSON.parse(text);
+        return parsed && typeof parsed === 'object' && !Array.isArray(parsed)
+          ? (parsed as Record<string, unknown>)
+          : null;
+      } catch {
+        return null;
+      }
+    };
+
+    if (!env.AI || typeof env.AI.run !== 'function') {
+      return jsonResponse(buildFallback(), 200);
+    }
+
+    try {
+      const categoryListText = categories.join(', ');
+      const aiResponse = await env.AI.run('@cf/meta/llama-4-scout-17b-16e-instruct', {
+        messages: [
+          {
+            role: 'system',
+            content:
+              'You are an SEO copywriter for RainSmiles Ink, a custom tattoo studio in Midrand, Johannesburg, South Africa. Always respond with ONLY a single valid JSON object (no markdown fences, no commentary).',
+          },
+          {
+            role: 'user',
+            content: [
+              {
+                type: 'text',
+                text: `Analyze this tattoo photograph and return ONLY valid JSON with these exact keys:
+- "title": short, descriptive tattoo title (3 to 6 words, no quotes or hashtags)
+- "category": MUST match exactly one of these existing portfolio categories: [${categoryListText}]
+- "alt": concise SEO alt text describing the tattoo design, body placement if visible, and ending with or mentioning "RainSmiles Ink Midrand"
+- "description": 1 to 2 natural, engaging sentences describing the artwork, linework/shading style, and craft for a portfolio caption.
+
+Return ONLY the raw JSON object.`,
+              },
+              {
+                type: 'image_url',
+                image_url: {
+                  url: rawImage,
+                },
+              },
+            ],
+          },
+        ],
+        max_tokens: 350,
+      });
+
+      const parsed = parseAiJson(aiResponse);
+      if (!parsed) {
+        return jsonResponse(buildFallback(), 200);
+      }
+
+      const fallback = buildFallback();
+      const title = cleanText(parsed.title, 80) || fallback.title;
+      const category = matchCategory(cleanText(parsed.category, 60));
+      let alt = cleanText(parsed.alt, 180) || fallback.alt;
+      if (!/rainsmiles/i.test(alt)) {
+        alt = cleanText(`${alt} — RainSmiles Ink Midrand`, 180);
+      }
+      const description = cleanText(parsed.description, 360) || fallback.description;
+
+      return jsonResponse(
+        {
+          title,
+          category,
+          alt,
+          description,
+          fallback: false,
+        },
+        200
+      );
+    } catch {
+      return jsonResponse(buildFallback(), 200);
+    }
   }
 
   // --- Protected Admin Routes ---
