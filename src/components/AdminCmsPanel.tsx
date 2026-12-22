@@ -1,4 +1,4 @@
-import { Suspense, lazy, useEffect, useState, type ChangeEvent } from 'react';
+import { Suspense, lazy, useEffect, useRef, useState, type ChangeEvent } from 'react';
 import {
   ArrowDown,
   ArrowUp,
@@ -9,6 +9,7 @@ import {
   Plus,
   RotateCcw,
   Save,
+  SlidersHorizontal,
   Sparkles,
   Trash2,
 } from 'lucide-react';
@@ -39,6 +40,11 @@ const MediaMiniEditorModal = lazy(() =>
 const BulkPortfolioUploadPanel = lazy(() =>
   import('./BulkPortfolioUploadPanel.tsx').then((m) => ({
     default: m.BulkPortfolioUploadPanel,
+  }))
+);
+const GalleryAutoOptimizeModal = lazy(() =>
+  import('./GalleryAutoOptimizeModal.tsx').then((m) => ({
+    default: m.GalleryAutoOptimizeModal,
   }))
 );
 
@@ -126,6 +132,9 @@ export function AdminCmsPanel() {
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [showBulkUpload, setShowBulkUpload] = useState(false);
+  const [showAutoOptimizeModal, setShowAutoOptimizeModal] = useState(false);
+  const draftRef = useRef<CmsContent>(draft);
+  draftRef.current = draft;
 
   // Category editor inputs
   const [newCategory, setNewCategory] = useState('');
@@ -448,6 +457,37 @@ export function AdminCmsPanel() {
         cleanedEntries.length === 1 ? 'piece' : 'pieces'
       } live.`
     );
+  };
+
+  const handleSaveOptimizedItemImage = async (itemId: string, uploadedUrl: string) => {
+    const current = draftRef.current;
+    const normalizedCats = Array.from(
+      new Set([
+        'Main',
+        ...current.portfolioCategories.map((c) => c.trim()).filter(Boolean),
+      ])
+    );
+    const payload: CmsContent = {
+      ...current,
+      portfolioCategories: normalizedCats,
+      portfolioItems: current.portfolioItems.map((item) =>
+        item.id === itemId
+          ? {
+              ...item,
+              imageUrl: uploadedUrl,
+              category: normalizedCats.includes(item.category.trim())
+                ? item.category.trim()
+                : 'Main',
+            }
+          : item
+      ),
+    };
+    const saved = await saveAdminCms(payload);
+    draftRef.current = saved;
+    setCmsLocal(saved);
+    setDraft(structuredClone(saved));
+    setDirty(false);
+    setErrorMsg(null);
   };
 
   const handleAddHealedItem = () => {
@@ -1468,6 +1508,15 @@ export function AdminCmsPanel() {
               <div className="flex flex-wrap items-center gap-2">
                 <button
                   type="button"
+                  onClick={() => setShowAutoOptimizeModal(true)}
+                  disabled={draft.portfolioItems.length === 0}
+                  className="inline-flex min-h-[40px] items-center gap-1.5 rounded-sm border border-[#D4A857]/45 bg-[#06142B] px-3.5 py-2 text-xs font-semibold text-[#EED084] transition-colors hover:border-[#EED084] disabled:cursor-not-allowed disabled:opacity-50"
+                >
+                  <SlidersHorizontal className="h-3.5 w-3.5" aria-hidden="true" />
+                  Auto-Optimize Existing Gallery
+                </button>
+                <button
+                  type="button"
                   onClick={() => setShowBulkUpload((v) => !v)}
                   className={`inline-flex min-h-[40px] items-center gap-1.5 rounded-sm border px-3.5 py-2 text-xs font-semibold transition-colors ${
                     showBulkUpload
@@ -1488,6 +1537,16 @@ export function AdminCmsPanel() {
                 </button>
               </div>
             </div>
+
+            {showAutoOptimizeModal && (
+              <Suspense fallback={null}>
+                <GalleryAutoOptimizeModal
+                  items={draft.portfolioItems}
+                  onSaveItemImage={handleSaveOptimizedItemImage}
+                  onClose={() => setShowAutoOptimizeModal(false)}
+                />
+              </Suspense>
+            )}
 
             {showBulkUpload && (
               <Suspense

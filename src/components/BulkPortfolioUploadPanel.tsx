@@ -2,6 +2,7 @@ import { useEffect, useRef, useState, type ChangeEvent } from 'react';
 import {
   AlertCircle,
   CheckCircle2,
+  Eye,
   Loader2,
   Sparkles,
   Trash2,
@@ -10,16 +11,32 @@ import {
 } from 'lucide-react';
 import { requestAiCaption, uploadAdminMedia } from '../services/bookingApi.ts';
 import type { PortfolioEntry } from '../types/cms.ts';
+import {
+  adaptiveEnhanceImage,
+  formatAdaptiveSummary,
+  resizeRawToJpeg,
+  type AdaptiveEnhanceStats,
+} from '../utils/adaptiveEnhance.ts';
 
 type BulkStage = 'queued' | 'compressing' | 'uploading' | 'captioning' | 'ready' | 'error';
 
 interface BulkItemDraft {
   localId: string;
   originalName: string;
+  originalFile: File;
   previewUrl: string;
   stage: BulkStage;
   error?: string;
+  /** Currently selected URL to publish */
   imageUrl?: string;
+  enhancedDataUrl?: string;
+  enhancedUploadedUrl?: string;
+  rawDataUrl?: string;
+  rawUploadedUrl?: string;
+  enhanceStats?: AdaptiveEnhanceStats;
+  previewMode: 'after' | 'before';
+  skipEnhance: boolean;
+  switchingVersion?: boolean;
   usedFallback?: boolean;
   title: string;
   category: string;
@@ -35,74 +52,11 @@ interface BulkPortfolioUploadPanelProps {
 }
 
 const MAX_BULK_WIDTH = 1600;
-const BULK_JPEG_QUALITY = 0.82;
+const BULK_JPEG_QUALITY = 0.85;
 const CONCURRENCY = 2;
 
 function makeBulkId(prefix: string): string {
   return `${prefix}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`;
-}
-
-function blobToDataUrl(blob: Blob): Promise<string> {
-  return new Promise((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onload = () => resolve(String(reader.result || ''));
-    reader.onerror = () => reject(new Error('Failed to encode compressed photo.'));
-    reader.readAsDataURL(blob);
-  });
-}
-
-/**
- * Resizes and compresses any picked image to JPEG on client canvas
- * (max width 1600px, quality 0.82). Never uses WebP in canvas.toBlob()
- * so iPhone Safari / Chrome uploads stay reliable and compact.
- */
-async function compressBulkPhotoToJpeg(file: File): Promise<{
-  dataUrl: string;
-  fileName: string;
-}> {
-  const objectUrl = URL.createObjectURL(file);
-  try {
-    const img = new Image();
-    img.decoding = 'async';
-    await new Promise<void>((resolve, reject) => {
-      img.onload = () => resolve();
-      img.onerror = () => reject(new Error('Could not decode selected image.'));
-      img.src = objectUrl;
-    });
-
-    const natW = img.naturalWidth || 1;
-    const natH = img.naturalHeight || 1;
-    const scale = natW > MAX_BULK_WIDTH ? MAX_BULK_WIDTH / natW : 1;
-    const outW = Math.max(1, Math.round(natW * scale));
-    const outH = Math.max(1, Math.round(natH * scale));
-
-    const canvas = document.createElement('canvas');
-    canvas.width = outW;
-    canvas.height = outH;
-    const ctx = canvas.getContext('2d');
-    if (!ctx) throw new Error('Canvas compression is unavailable on this device.');
-
-    // Fill white behind transparent sources before encoding to JPEG
-    ctx.fillStyle = '#ffffff';
-    ctx.fillRect(0, 0, outW, outH);
-    ctx.imageSmoothingEnabled = true;
-    ctx.imageSmoothingQuality = 'high';
-    ctx.drawImage(img, 0, 0, outW, outH);
-
-    const blob = await new Promise<Blob | null>((resolve) =>
-      canvas.toBlob((b) => resolve(b), 'image/jpeg', BULK_JPEG_QUALITY)
-    );
-    if (!blob) throw new Error('Could not compress image to JPEG.');
-
-    const dataUrl = await blobToDataUrl(blob);
-    const baseName = file.name.replace(/\.[^.]+$/, '') || 'tattoo-piece';
-    return {
-      dataUrl,
-      fileName: `${baseName}.jpg`,
-    };
-  } finally {
-    URL.revokeObjectURL(objectUrl);
-  }
 }
 
 const STAGE_META: Record<
@@ -110,14 +64,14 @@ const STAGE_META: Record<
   { label: string; step: number; tone: string }
 > = {
   queued: { label: 'Waiting', step: 0, tone: 'text-[#C7B897] border-[#D4A857]/25 bg-[#06142B]' },
-  compressing: { label: 'Compressing', step: 1, tone: 'text-[#EED084] border-[#D4A857]/45 bg-[#D4A857]/10' },
+  compressing: { label: 'Optimizing', step: 1, tone: 'text-[#EED084] border-[#D4A857]/45 bg-[#D4A857]/10' },
   uploading: { label: 'Uploading', step: 2, tone: 'text-[#EED084] border-[#D4A857]/45 bg-[#D4A857]/10' },
   captioning: { label: 'Generating SEO', step: 3, tone: 'text-[#EED084] border-[#D4A857]/55 bg-[#D4A857]/15' },
   ready: { label: 'Ready', step: 4, tone: 'text-emerald-300 border-emerald-500/40 bg-emerald-500/10' },
   error: { label: 'Failed', step: 0, tone: 'text-[#F43F5E] border-[#F43F5E]/40 bg-[#F43F5E]/10' },
 };
 
-const STAGE_STEPS = ['Compressing', 'Uploading', 'Generating SEO', 'Ready'];
+const STAGE_STEPS = ['Optimizing', 'Uploading', 'Generating SEO', 'Ready'];
 
 export function BulkPortfolioUploadPanel({
   categories,
@@ -162,28 +116,41 @@ export function BulkPortfolioUploadPanel({
 
   const processSingleFile = async (localId: string, file: File) => {
     if (cancelledIdsRef.current.has(localId)) return;
+    const baseName = file.name.replace(/\.[^.]+$/, '') || 'tattoo-piece';
+    const fileName = `${baseName}.jpg`;
+
     try {
-      // 1. Compress to JPEG on client canvas (iPhone-safe)
+      // 1. Resize + Adaptive Canvas Enhancement -> iPhone-safe JPEG (quality 0.85, max 1600px)
       updateItem(localId, { stage: 'compressing', error: undefined });
-      const { dataUrl, fileName } = await compressBulkPhotoToJpeg(file);
+      const enhanced = await adaptiveEnhanceImage(file, {
+        maxWidth: MAX_BULK_WIDTH,
+        jpegQuality: BULK_JPEG_QUALITY,
+      });
       if (cancelledIdsRef.current.has(localId)) return;
 
-      // 2. Upload compressed image via existing media endpoint
-      updateItem(localId, { stage: 'uploading' });
-      const uploadRes = await uploadAdminMedia(dataUrl, fileName);
+      // 2. Upload enhanced JPEG via existing media endpoint
+      updateItem(localId, {
+        stage: 'uploading',
+        enhancedDataUrl: enhanced.dataUrl,
+        enhanceStats: enhanced.stats,
+        previewMode: 'after',
+      });
+      const uploadRes = await uploadAdminMedia(enhanced.dataUrl, fileName);
       if (cancelledIdsRef.current.has(localId)) return;
 
       // 3. Call Cloudflare Workers AI endpoint for SEO metadata
       updateItem(localId, {
         stage: 'captioning',
         imageUrl: uploadRes.url,
+        enhancedUploadedUrl: uploadRes.url,
       });
-      const caption = await requestAiCaption(dataUrl, safeCategories, fileName);
+      const caption = await requestAiCaption(enhanced.dataUrl, safeCategories, fileName);
       if (cancelledIdsRef.current.has(localId)) return;
 
       updateItem(localId, {
         stage: 'ready',
         imageUrl: uploadRes.url,
+        enhancedUploadedUrl: uploadRes.url,
         title: caption.title,
         category: safeCategories.includes(caption.category)
           ? caption.category
@@ -236,8 +203,11 @@ export function BulkPortfolioUploadPanel({
       return {
         localId,
         originalName: file.name,
+        originalFile: file,
         previewUrl: URL.createObjectURL(file),
         stage: 'queued',
+        previewMode: 'before',
+        skipEnhance: false,
         title: 'Custom Tattoo Artwork',
         category: defaultCategory,
         alt: 'Custom tattoo design by RainSmiles Ink Midrand',
@@ -247,6 +217,76 @@ export function BulkPortfolioUploadPanel({
 
     setItems((prev) => [...newDrafts, ...prev]);
     void runQueue(jobs);
+  };
+
+  const handleToggleSkipEnhance = async (localId: string, skip: boolean) => {
+    const current = itemsRef.current.find((i) => i.localId === localId);
+    if (!current || current.stage !== 'ready') return;
+
+    if (!skip) {
+      // Switch back to the already-uploaded enhanced version
+      updateItem(localId, {
+        skipEnhance: false,
+        previewMode: 'after',
+        imageUrl: current.enhancedUploadedUrl || current.imageUrl,
+        switchingVersion: false,
+        error: undefined,
+      });
+      return;
+    }
+
+    // Switching to raw original JPEG (reuse if already encoded/uploaded)
+    if (current.rawUploadedUrl) {
+      updateItem(localId, {
+        skipEnhance: true,
+        previewMode: 'before',
+        imageUrl: current.rawUploadedUrl,
+        switchingVersion: false,
+        error: undefined,
+      });
+      return;
+    }
+
+    updateItem(localId, {
+      skipEnhance: true,
+      previewMode: 'before',
+      switchingVersion: true,
+      error: undefined,
+    });
+
+    try {
+      const baseName = current.originalName.replace(/\.[^.]+$/, '') || 'tattoo-piece';
+      const rawDataUrl =
+        current.rawDataUrl ||
+        (
+          await resizeRawToJpeg(current.originalFile, {
+            maxWidth: MAX_BULK_WIDTH,
+            jpegQuality: BULK_JPEG_QUALITY,
+          })
+        ).dataUrl;
+      if (cancelledIdsRef.current.has(localId)) return;
+
+      const uploadRes = await uploadAdminMedia(rawDataUrl, `${baseName}-raw.jpg`);
+      if (cancelledIdsRef.current.has(localId)) return;
+
+      const latest = itemsRef.current.find((i) => i.localId === localId);
+      updateItem(localId, {
+        rawDataUrl,
+        rawUploadedUrl: uploadRes.url,
+        imageUrl: latest?.skipEnhance ? uploadRes.url : latest?.enhancedUploadedUrl || uploadRes.url,
+        switchingVersion: false,
+      });
+    } catch (err) {
+      updateItem(localId, {
+        skipEnhance: false,
+        previewMode: 'after',
+        switchingVersion: false,
+        error:
+          err instanceof Error
+            ? `Could not switch to raw original: ${err.message}`
+            : 'Could not switch to raw original.',
+      });
+    }
   };
 
   const handleRemove = (localId: string) => {
@@ -273,13 +313,14 @@ export function BulkPortfolioUploadPanel({
   };
 
   const readyItems = items.filter((i) => i.stage === 'ready' && i.imageUrl);
+  const switchingCount = items.filter((i) => i.switchingVersion).length;
   const processingCount = items.filter((i) =>
     ['queued', 'compressing', 'uploading', 'captioning'].includes(i.stage)
   ).length;
   const errorCount = items.filter((i) => i.stage === 'error').length;
 
   const handlePublishAll = async () => {
-    if (readyItems.length === 0 || publishing) return;
+    if (readyItems.length === 0 || publishing || switchingCount > 0) return;
     setPublishing(true);
     setPanelError(null);
     setPanelSuccess(null);
@@ -288,6 +329,9 @@ export function BulkPortfolioUploadPanel({
         const finalCategory = safeCategories.includes(item.category.trim())
           ? item.category.trim()
           : defaultCategory;
+        const chosenUrl = item.skipEnhance
+          ? item.rawUploadedUrl || item.imageUrl!
+          : item.enhancedUploadedUrl || item.imageUrl!;
         return {
           id: makeBulkId('pf'),
           title: item.title.trim() || 'Custom Tattoo Artwork',
@@ -296,7 +340,7 @@ export function BulkPortfolioUploadPanel({
           artist: defaultArtist,
           placement: '',
           story: item.description.trim(),
-          imageUrl: item.imageUrl!,
+          imageUrl: chosenUrl,
           alt: item.alt.trim() || `${item.title.trim() || 'Custom tattoo'} — RainSmiles Ink Midrand`,
         };
       });
@@ -329,7 +373,7 @@ export function BulkPortfolioUploadPanel({
             </h3>
           </div>
           <p className="mt-1 text-xs text-[#C7B897]">
-            Pick multiple tattoo photos from your camera roll. Each photo is resized to JPEG (max 1600px), uploaded, and captioned automatically for quick review.
+            Pick multiple tattoo photos from your camera roll. Each photo is analyzed on-device for balanced lighting, contrast, white balance, and edge clarity (zero external APIs), exported as JPEG, and captioned automatically.
           </p>
         </div>
         {onClose && (
@@ -352,7 +396,7 @@ export function BulkPortfolioUploadPanel({
             Select multiple photos from your phone or computer
           </p>
           <p className="text-[11px] text-[#C7B897]">
-            iPhone-safe JPEG compression · Uploads 2 at a time
+            Per-image adaptive enhance · iPhone-safe JPEG (1600px, q=0.85) · Uploads 2 at a time
           </p>
         </div>
         <button
@@ -400,6 +444,12 @@ export function BulkPortfolioUploadPanel({
                 Processing {processingCount}…
               </span>
             )}
+            {switchingCount > 0 && (
+              <span className="inline-flex items-center gap-1.5 text-[#EED084]">
+                <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+                Updating original…
+              </span>
+            )}
             {errorCount > 0 && (
               <span className="text-[#F43F5E]">{errorCount} failed</span>
             )}
@@ -416,7 +466,7 @@ export function BulkPortfolioUploadPanel({
             <button
               type="button"
               onClick={handlePublishAll}
-              disabled={readyItems.length === 0 || publishing}
+              disabled={readyItems.length === 0 || publishing || switchingCount > 0}
               className="inline-flex min-h-[44px] flex-1 items-center justify-center gap-1.5 rounded-sm bg-[#D4A857] px-5 py-2 text-xs font-semibold text-[#06142B] transition-colors hover:bg-[#EED084] disabled:cursor-not-allowed disabled:opacity-50 sm:flex-none"
             >
               {publishing ? (
@@ -441,6 +491,12 @@ export function BulkPortfolioUploadPanel({
           {items.map((item) => {
             const meta = STAGE_META[item.stage];
             const isBusy = ['queued', 'compressing', 'uploading', 'captioning'].includes(item.stage);
+            const hasEnhanced = Boolean(item.enhancedDataUrl);
+            const showingAfter = hasEnhanced && !item.skipEnhance && item.previewMode === 'after';
+            const displaySrc = showingAfter
+              ? item.enhancedDataUrl!
+              : item.rawDataUrl || item.previewUrl;
+
             return (
               <article
                 key={item.localId}
@@ -448,20 +504,25 @@ export function BulkPortfolioUploadPanel({
               >
                 <div className="relative aspect-[4/3] w-full overflow-hidden bg-[#040D1C]">
                   <img
-                    src={item.imageUrl || item.previewUrl}
+                    src={displaySrc}
                     alt={item.alt || item.originalName}
                     className={`h-full w-full object-cover transition-opacity ${
-                      isBusy ? 'opacity-65' : 'opacity-100'
+                      isBusy || item.switchingVersion ? 'opacity-65' : 'opacity-100'
                     }`}
                   />
                   <span
                     className={`absolute left-2.5 top-2.5 inline-flex items-center gap-1.5 rounded-sm border px-2 py-1 font-mono text-[10px] font-medium uppercase tracking-wide backdrop-blur-sm ${meta.tone}`}
                   >
-                    {isBusy && <Loader2 className="h-3 w-3 animate-spin" aria-hidden="true" />}
-                    {item.stage === 'ready' && <CheckCircle2 className="h-3 w-3" aria-hidden="true" />}
+                    {(isBusy || item.switchingVersion) && (
+                      <Loader2 className="h-3 w-3 animate-spin" aria-hidden="true" />
+                    )}
+                    {item.stage === 'ready' && !item.switchingVersion && (
+                      <CheckCircle2 className="h-3 w-3" aria-hidden="true" />
+                    )}
                     {item.stage === 'error' && <AlertCircle className="h-3 w-3" aria-hidden="true" />}
-                    {meta.label}
+                    {item.switchingVersion ? 'Updating' : meta.label}
                   </span>
+
                   <button
                     type="button"
                     onClick={() => handleRemove(item.localId)}
@@ -470,6 +531,22 @@ export function BulkPortfolioUploadPanel({
                   >
                     <Trash2 className="h-4 w-4" aria-hidden="true" />
                   </button>
+
+                  {/* Before / After toggle overlay */}
+                  {hasEnhanced && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        updateItem(item.localId, {
+                          previewMode: item.previewMode === 'after' ? 'before' : 'after',
+                        })
+                      }
+                      className="absolute bottom-2.5 left-2.5 inline-flex min-h-[34px] items-center gap-1.5 rounded-sm border border-[#D4A857]/60 bg-[#06142B]/90 px-2.5 py-1.5 font-mono text-[10px] font-semibold uppercase tracking-wide text-[#EED084] backdrop-blur-sm transition-colors hover:border-[#EED084] hover:bg-[#0B1F3D]"
+                    >
+                      <Eye className="h-3.5 w-3.5" aria-hidden="true" />
+                      {showingAfter ? 'After · Tap for Before' : 'Before · Tap for After'}
+                    </button>
+                  )}
                 </div>
 
                 {/* Step Progress Bar */}
@@ -503,6 +580,27 @@ export function BulkPortfolioUploadPanel({
                   </div>
                 </div>
 
+                {/* Per-image Adaptive Summary & Skip Checkbox */}
+                {item.enhanceStats && item.stage !== 'error' && (
+                  <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#D4A857]/15 bg-[#040D1C]/80 px-3.5 py-2">
+                    <span className="text-[10px] text-[#C7B897]">
+                      {item.skipEnhance
+                        ? 'Using raw original (no enhancement)'
+                        : formatAdaptiveSummary(item.enhanceStats)}
+                    </span>
+                    <label className="inline-flex min-h-[28px] cursor-pointer items-center gap-1.5 text-[11px] text-[#EED084] select-none">
+                      <input
+                        type="checkbox"
+                        checked={item.skipEnhance}
+                        disabled={item.stage !== 'ready' || Boolean(item.switchingVersion) || publishing}
+                        onChange={(e) => void handleToggleSkipEnhance(item.localId, e.target.checked)}
+                        className="h-3.5 w-3.5 rounded-sm border-[#D4A857]/50 bg-[#0B1F3D] accent-[#D4A857]"
+                      />
+                      Skip Auto-Enhance
+                    </label>
+                  </div>
+                )}
+
                 {/* Editable Review Fields */}
                 <div className="flex flex-1 flex-col gap-3 p-3.5">
                   {item.stage === 'error' ? (
@@ -521,6 +619,9 @@ export function BulkPortfolioUploadPanel({
                     </div>
                   ) : (
                     <>
+                      {item.error && (
+                        <p className="text-[11px] text-[#F43F5E]">{item.error}</p>
+                      )}
                       {item.stage === 'ready' && item.usedFallback && (
                         <p className="text-[11px] text-[#EED084]/85">
                           Default SEO copy applied — edit below before publishing.
@@ -590,7 +691,7 @@ export function BulkPortfolioUploadPanel({
           <button
             type="button"
             onClick={handlePublishAll}
-            disabled={publishing}
+            disabled={publishing || switchingCount > 0}
             className="inline-flex min-h-[44px] w-full items-center justify-center gap-2 rounded-sm bg-[#D4A857] px-6 py-2.5 text-xs font-semibold text-[#06142B] transition-colors hover:bg-[#EED084] disabled:opacity-50 sm:w-auto"
           >
             {publishing ? (
