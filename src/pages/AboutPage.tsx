@@ -240,6 +240,10 @@ export function AboutPreviewContent({
               </li>
             ))}
           </ul>
+          <p className="mt-5 border border-[#D4A857]/25 bg-[#070b16]/80 px-4 py-3 text-xs leading-relaxed text-[#EED084]">
+            These brands are partnership targets and are not current sponsors, endorsers, or
+            affiliates of RainSmiles Ink unless expressly stated.
+          </p>
         </section>
 
         {!previewMode && (

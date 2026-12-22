@@ -40,13 +40,72 @@ const EDGE_PROFILE_CACHE_URL = 'https://rainsmilesink.co.za/__edge_cache/profile
 const EDGE_SSR_HTML_CACHE_PREFIX = 'https://rainsmilesink.co.za/__edge_ssr_html_v2';
 const PUBLIC_SSR_CACHE_ROUTES = new Set([
   '/',
+  '/styles',
   '/about',
+  '/contact',
   '/aftercare',
   '/healing-timeline',
   '/faq',
   '/privacy-policy',
   '/terms',
 ]);
+
+const BOOKING_REF_REGEX = /^Tattoo-\d{6}$/i;
+const edgeTrackLookupHits = new Map<string, number[]>();
+
+function isEdgePrivateRoute(pathname: string): boolean {
+  return (
+    pathname === '/track' ||
+    pathname.startsWith('/track/') ||
+    pathname === '/account' ||
+    pathname.startsWith('/account/') ||
+    pathname === '/admin' ||
+    pathname.startsWith('/admin/')
+  );
+}
+
+function checkEdgeTrackRateLimit(request: Request): boolean {
+  const ip =
+    request.headers.get('cf-connecting-ip') ||
+    request.headers.get('x-forwarded-for')?.split(',')[0]?.trim() ||
+    'unknown';
+  const now = Date.now();
+  const windowMs = 60_000;
+  const recent = (edgeTrackLookupHits.get(ip) || []).filter((ts) => now - ts < windowMs);
+  if (recent.length >= 15) {
+    edgeTrackLookupHits.set(ip, recent);
+    return false;
+  }
+  recent.push(now);
+  edgeTrackLookupHits.set(ip, recent);
+  return true;
+}
+
+async function isAuthorizedForEdgeBooking(
+  request: Request,
+  env: CloudflareEnv,
+  booking: AdminBookingView,
+  suppliedEmail?: string | null
+): Promise<boolean> {
+  const adminSession = await getAdminSession(request, env);
+  if (adminSession) return true;
+
+  const cookies = parseCookies(request.headers.get('cookie'));
+  const clientSession = await verifyClientSessionToken(env, cookies[CLIENT_SESSION_COOKIE_NAME]);
+  if (
+    clientSession &&
+    ((booking.clientId && booking.clientId === clientSession.clientId) ||
+      booking.clientEmail.toLowerCase() === clientSession.email.toLowerCase())
+  ) {
+    return true;
+  }
+
+  const candidate = (suppliedEmail || '').trim().toLowerCase();
+  if (candidate && booking.clientEmail) {
+    return timingSafeEqualStr(candidate, booking.clientEmail.trim().toLowerCase());
+  }
+  return false;
+}
 
 let memCmsCache: { data: CmsContent; expiresAt: number } | null = null;
 let memProfileCache: { data: GoogleBusinessProfileData; expiresAt: number } | null = null;
@@ -1698,12 +1757,21 @@ async function createSupabaseSignedUrl(
 }
 
 function isStaticAssetPath(pathname: string): boolean {
-  if (pathname.startsWith('/assets/') || pathname.startsWith('/src/assets/')) return true;
+  if (
+    pathname.startsWith('/assets/') ||
+    pathname.startsWith('/media/') ||
+    pathname.startsWith('/src/assets/')
+  ) {
+    return true;
+  }
   if (pathname === '/favicon.svg' || pathname === '/favicon.ico') return true;
-  return /\.(js|mjs|css|jpg|jpeg|png|webp|avif|svg|ico|woff|woff2|ttf|map)$/i.test(pathname);
+  return /\.(js|mjs|css|jpg|jpeg|png|webp|avif|svg|ico|woff|woff2|ttf|map|mp4|m4v|mov|webm|heic|heif)$/i.test(
+    pathname
+  );
 }
 
 function applyEdgeSecurityHeaders(response: Response, request: Request): Response {
+  const pathname = new URL(request.url).pathname;
   const secHeaders = getSecurityHeaders({
     hostHeader: request.headers.get('host'),
     forwardedHostHeader: request.headers.get('x-forwarded-host') || new URL(request.url).host,
@@ -1713,6 +1781,15 @@ function applyEdgeSecurityHeaders(response: Response, request: Request): Respons
     if (!headers.has(key)) {
       headers.set(key, value);
     }
+  }
+  if (
+    pathname.startsWith('/api/') ||
+    isEdgePrivateRoute(pathname)
+  ) {
+    headers.set('Cache-Control', 'private, no-store, no-cache, must-revalidate');
+  }
+  if (isEdgePrivateRoute(pathname) || pathname.startsWith('/api/bookings/')) {
+    headers.set('X-Robots-Tag', 'noindex, nofollow');
   }
   return new Response(response.body, {
     status: response.status,
@@ -1832,21 +1909,19 @@ async function handleEdgeRequestInner(
     );
   }
 
-  // Permanent 301 redirect for removed /styles route
-  if (pathname === '/styles' && isReadMethod) {
-    return Response.redirect(`${baseUrl}/#portfolio`, 301);
-  }
+  // /styles is now a real, dedicated indexable portfolio route served via Edge SSR below.
 
   // 2. API ROUTES
   if (pathname.startsWith('/api/')) {
     return handleApi(request, url, pathname, env, _ctx);
   }
 
-  // 3. Static JS/CSS/Image Assets straight from Cloudflare Assets with efficient cache lifetimes
+  // 3. Static JS/CSS/Image/Media Assets straight from Cloudflare Assets with Range support
   if (isStaticAssetPath(pathname) && env.ASSETS) {
     const assetRes = await env.ASSETS.fetch(request);
     if (!assetRes.ok) return assetRes;
     const isImmutableViteBundle = /^\/assets\/.+\.(js|mjs|css)$/i.test(pathname);
+    const isStudioMedia = pathname.startsWith('/media/');
     const headers = new Headers(assetRes.headers);
     headers.set(
       'Cache-Control',
@@ -1854,6 +1929,9 @@ async function handleEdgeRequestInner(
         ? 'public, max-age=31536000, immutable'
         : 'public, max-age=2592000, stale-while-revalidate=86400'
     );
+    if (isStudioMedia && !headers.has('Accept-Ranges')) {
+      headers.set('Accept-Ranges', 'bytes');
+    }
     return new Response(assetRes.body, {
       status: assetRes.status,
       statusText: assetRes.statusText,
@@ -1870,9 +1948,10 @@ async function handleEdgeRequestInner(
       headers: {
         'Content-Type': 'text/markdown; charset=utf-8',
         Vary: 'Accept',
-        'Cache-Control': pathname.startsWith('/admin')
-          ? 'no-store'
+        'Cache-Control': isEdgePrivateRoute(pathname)
+          ? 'private, no-store, no-cache, must-revalidate'
           : 'public, max-age=0, must-revalidate',
+        ...(isEdgePrivateRoute(pathname) ? { 'X-Robots-Tag': 'noindex, nofollow' } : {}),
       },
     });
   }
@@ -1911,15 +1990,16 @@ async function handleEdgeRequestInner(
       const status = getRouteStatusCode(pathname);
       const isSafeToCacheHtml =
         canEdgeCacheHtml && status === 200 && cmsMeta.isLive && profileMeta.cacheable;
-      const htmlHeaders = {
+      const htmlHeaders: Record<string, string> = {
         'Content-Type': 'text/html; charset=utf-8',
         Vary: 'Accept',
         'Cache-Control':
-          pathname.startsWith('/admin') || !cmsMeta.isLive || !profileMeta.cacheable
-            ? 'no-store'
+          isEdgePrivateRoute(pathname) || !cmsMeta.isLive || !profileMeta.cacheable
+            ? 'private, no-store, no-cache, must-revalidate'
             : isSafeToCacheHtml
             ? 'public, max-age=0, s-maxage=300, stale-while-revalidate=3600'
             : 'public, max-age=0, must-revalidate',
+        ...(isEdgePrivateRoute(pathname) ? { 'X-Robots-Tag': 'noindex, nofollow' } : {}),
       };
       if (edgeCache && isSafeToCacheHtml) {
         const cacheCopy = new Response(html, {
@@ -2114,14 +2194,12 @@ async function handleApiInner(
     });
   }
 
-  // --- Public: Google Profile Proxy ---
+  // --- Public: Google Profile Proxy (uncached at Cloudflare edge per /api/ policy) ---
   if (pathname === '/api/google-profile' && request.method === 'GET') {
     const force = url.searchParams.get('refresh') === '1';
     const profileMeta = await fetchEdgeGoogleProfileWithMeta(env, force, ctx);
     return jsonResponse(profileMeta.data, 200, {
-      'Cache-Control': profileMeta.cacheable
-        ? 'public, max-age=600, s-maxage=43200'
-        : 'no-store',
+      'Cache-Control': 'no-store, no-cache, must-revalidate',
     });
   }
 
@@ -2493,10 +2571,32 @@ async function handleApiInner(
     }
   }
 
-  // --- Public: Client Booking Lookup by Tattoo-XXXXXX ---
+  // --- Private: Client Booking Lookup by exact Tattoo-XXXXXX + ownership verification ---
   const clientLookupMatch = pathname.match(/^\/api\/bookings\/([^/]+)$/);
   if (clientLookupMatch && request.method === 'GET' && hasSupabaseService(env)) {
-    const ref = decodeURIComponent(clientLookupMatch[1]!);
+    const privateHeaders = {
+      'Cache-Control': 'private, no-store, no-cache, must-revalidate',
+      'X-Robots-Tag': 'noindex, nofollow',
+    };
+    if (!checkEdgeTrackRateLimit(request)) {
+      return jsonResponse({ error: 'Too many lookup attempts. Please wait a minute and try again.' }, 429, privateHeaders);
+    }
+    const ref = decodeURIComponent(clientLookupMatch[1]!).trim();
+    if (!BOOKING_REF_REGEX.test(ref)) {
+      return jsonResponse({ error: 'No matching booking was found for that reference and email.' }, 404, privateHeaders);
+    }
+    const suppliedEmail =
+      request.headers.get('x-booking-email') || url.searchParams.get('email') || '';
+    const adminSession = await getAdminSession(request, env);
+    const cookies = parseCookies(request.headers.get('cookie'));
+    const clientSession = await verifyClientSessionToken(env, cookies[CLIENT_SESSION_COOKIE_NAME]);
+    if (!adminSession && !clientSession && !suppliedEmail.trim()) {
+      return jsonResponse(
+        { error: 'Please provide both your Tattoo-XXXXXX reference and the email used on your booking.' },
+        401,
+        privateHeaders
+      );
+    }
     const res = await fetch(
       sbUrl(
         env,
@@ -2507,19 +2607,43 @@ async function handleApiInner(
       { headers: supabaseHeaders(env) }
     );
     const rows = res.ok ? ((await res.json()) as Array<Record<string, unknown>>) : [];
-    if (!rows[0]) return jsonResponse({ error: 'Booking not found.' }, 404);
+    if (!rows[0]) {
+      return jsonResponse({ error: 'No matching booking was found for that reference and email.' }, 404, privateHeaders);
+    }
     const mapped = mapSupabaseBooking(rows[0]);
+    const allowed = await isAuthorizedForEdgeBooking(request, env, mapped, suppliedEmail);
+    if (!allowed) {
+      return jsonResponse({ error: 'No matching booking was found for that reference and email.' }, 404, privateHeaders);
+    }
     const metaMap = await readBookingMetaMap(env, mapped.reference);
-    return jsonResponse(toEdgeClientStatus(applyBookingMeta(mapped, metaMap.get(mapped.reference.toLowerCase()))));
+    return jsonResponse(
+      toEdgeClientStatus(applyBookingMeta(mapped, metaMap.get(mapped.reference.toLowerCase()))),
+      200,
+      privateHeaders
+    );
   }
 
-  // --- Public: Step 3 — Client Accept/Decline Quote ---
+  // --- Private: Step 3 — Client Accept/Decline Quote (ownership verified) ---
   const respondMatch = pathname.match(/^\/api\/bookings\/([^/]+)\/respond$/);
   if (respondMatch && request.method === 'POST' && hasSupabaseService(env)) {
-    const ref = decodeURIComponent(respondMatch[1]!);
-    const body = (await request.json().catch(() => ({}))) as { action?: string; reason?: string };
+    const privateHeaders = {
+      'Cache-Control': 'private, no-store, no-cache, must-revalidate',
+      'X-Robots-Tag': 'noindex, nofollow',
+    };
+    if (!checkEdgeTrackRateLimit(request)) {
+      return jsonResponse({ error: 'Too many attempts. Please wait a minute and try again.' }, 429, privateHeaders);
+    }
+    const ref = decodeURIComponent(respondMatch[1]!).trim();
+    if (!BOOKING_REF_REGEX.test(ref)) {
+      return jsonResponse({ error: 'No matching booking was found for that reference and email.' }, 404, privateHeaders);
+    }
+    const body = (await request.json().catch(() => ({}))) as {
+      action?: string;
+      reason?: string;
+      clientEmail?: string;
+    };
     const action = body.action === 'decline' ? 'decline' : body.action === 'accept' ? 'accept' : '';
-    if (!action) return jsonResponse({ error: 'Invalid action.' }, 400);
+    if (!action) return jsonResponse({ error: 'Invalid action.' }, 400, privateHeaders);
     const nextStatus = action === 'accept' ? 'accepted' : 'declined';
     const now = new Date().toISOString();
     const lookupRes = await fetch(
@@ -2532,8 +2656,19 @@ async function handleApiInner(
       { headers: supabaseHeaders(env) }
     );
     const foundRows = lookupRes.ok ? ((await lookupRes.json()) as Array<Record<string, unknown>>) : [];
-    if (!foundRows[0]) return jsonResponse({ error: 'Booking not found.' }, 404);
+    if (!foundRows[0]) {
+      return jsonResponse({ error: 'No matching booking was found for that reference and email.' }, 404, privateHeaders);
+    }
     const mapped = mapSupabaseBooking(foundRows[0]);
+    const allowed = await isAuthorizedForEdgeBooking(
+      request,
+      env,
+      mapped,
+      body.clientEmail || request.headers.get('x-booking-email')
+    );
+    if (!allowed) {
+      return jsonResponse({ error: 'No matching booking was found for that reference and email.' }, 404, privateHeaders);
+    }
     await fetch(
       sbUrl(env, `/rest/v1/bookings?id=eq.${encodeURIComponent(mapped.id)}`),
       {
@@ -2555,19 +2690,32 @@ async function handleApiInner(
           { ...mapped, status: nextStatus },
           { ...(metaMap.get(mapped.reference.toLowerCase()) || {}), ...metaPatch }
         )
-      )
+      ),
+      200,
+      privateHeaders
     );
   }
 
-  // --- Public: Step 4 — Upload Deposit POP after quote acceptance ---
+  // --- Private: Step 4 — Upload Deposit POP after quote acceptance (ownership verified) ---
   const proofMatch = pathname.match(/^\/api\/bookings\/([^/]+)\/proof$/);
   if (proofMatch && request.method === 'POST' && hasSupabaseService(env)) {
-    const ref = decodeURIComponent(proofMatch[1]!);
+    const privateHeaders = {
+      'Cache-Control': 'private, no-store, no-cache, must-revalidate',
+      'X-Robots-Tag': 'noindex, nofollow',
+    };
+    if (!checkEdgeTrackRateLimit(request)) {
+      return jsonResponse({ error: 'Too many attempts. Please wait a minute and try again.' }, 429, privateHeaders);
+    }
+    const ref = decodeURIComponent(proofMatch[1]!).trim();
+    if (!BOOKING_REF_REGEX.test(ref)) {
+      return jsonResponse({ error: 'No matching booking was found for that reference and email.' }, 404, privateHeaders);
+    }
     const body = (await request.json().catch(() => ({}))) as {
       proofOfPayment?: { name?: string; mimeType?: string; base64Data?: string };
+      clientEmail?: string;
     };
     if (!body.proofOfPayment?.base64Data) {
-      return jsonResponse({ error: 'Proof of payment file is required.' }, 400);
+      return jsonResponse({ error: 'Proof of payment file is required.' }, 400, privateHeaders);
     }
     const lookupRes = await fetch(
       sbUrl(
@@ -2580,17 +2728,28 @@ async function handleApiInner(
     );
     const foundRows = lookupRes.ok ? ((await lookupRes.json()) as Array<Record<string, unknown>>) : [];
     if (!foundRows[0]) {
-      return jsonResponse({ error: 'Booking not found.' }, 404);
+      return jsonResponse({ error: 'No matching booking was found for that reference and email.' }, 404, privateHeaders);
+    }
+    const baseMapped = mapSupabaseBooking(foundRows[0]);
+    const allowed = await isAuthorizedForEdgeBooking(
+      request,
+      env,
+      baseMapped,
+      body.clientEmail || request.headers.get('x-booking-email')
+    );
+    if (!allowed) {
+      return jsonResponse({ error: 'No matching booking was found for that reference and email.' }, 404, privateHeaders);
     }
     const metaMap = await readBookingMetaMap(env, String(foundRows[0].reference || ref));
     const current = applyBookingMeta(
-      mapSupabaseBooking(foundRows[0]),
+      baseMapped,
       metaMap.get(String(foundRows[0].reference || ref).toLowerCase())
     );
     if (current.status !== 'accepted' && current.status !== 'rejected') {
       return jsonResponse(
         { error: 'Please accept your quotation before uploading deposit proof of payment.' },
-        409
+        409,
+        privateHeaders
       );
     }
 
@@ -2949,18 +3108,52 @@ async function handleApiInner(
 
   const finalProofMatch = pathname.match(/^\/api\/bookings\/([^/]+)\/final-proof$/);
   if (finalProofMatch && request.method === 'POST' && hasSupabaseService(env)) {
-    const ref = decodeURIComponent(finalProofMatch[1]!);
+    const privateHeaders = {
+      'Cache-Control': 'private, no-store, no-cache, must-revalidate',
+      'X-Robots-Tag': 'noindex, nofollow',
+    };
+    if (!checkEdgeTrackRateLimit(request)) {
+      return jsonResponse({ error: 'Too many attempts. Please wait a minute and try again.' }, 429, privateHeaders);
+    }
+    const ref = decodeURIComponent(finalProofMatch[1]!).trim();
+    if (!BOOKING_REF_REGEX.test(ref)) {
+      return jsonResponse({ error: 'No matching booking was found for that reference and email.' }, 404, privateHeaders);
+    }
     const body = (await request.json().catch(() => ({}))) as {
       proofOfPayment?: { name?: string; mimeType?: string; base64Data?: string };
+      clientEmail?: string;
     };
     if (!body.proofOfPayment?.base64Data) {
-      return jsonResponse({ error: 'Final balance proof of payment is required.' }, 400);
+      return jsonResponse({ error: 'Final balance proof of payment is required.' }, 400, privateHeaders);
+    }
+    const lookupRes = await fetch(
+      sbUrl(
+        env,
+        `/rest/v1/bookings?select=id,reference,artist_id,artist_name,style_id,style_name,slot_date,slot_time,slot_key,deposit_zar,client_name,client_email,client_phone,placement,story_notes,status,rejection_reason,pop_storage_path,pop_original_name,pop_mime_type,ref_storage_path,ref_original_name,ref_mime_type,created_at,updated_at,verified_at,verified_by&reference=ilike.${encodeURIComponent(
+          ref
+        )}&limit=1`
+      ),
+      { headers: supabaseHeaders(env) }
+    );
+    const lookupRows = lookupRes.ok ? ((await lookupRes.json()) as Array<Record<string, unknown>>) : [];
+    if (!lookupRows[0]) {
+      return jsonResponse({ error: 'No matching booking was found for that reference and email.' }, 404, privateHeaders);
+    }
+    const lookupMapped = mapSupabaseBooking(lookupRows[0]);
+    const allowed = await isAuthorizedForEdgeBooking(
+      request,
+      env,
+      lookupMapped,
+      body.clientEmail || request.headers.get('x-booking-email')
+    );
+    if (!allowed) {
+      return jsonResponse({ error: 'No matching booking was found for that reference and email.' }, 404, privateHeaders);
     }
     const stored = await uploadToSupabaseBucket(env, 'proofs-of-payment', body.proofOfPayment);
     const patchRes = await fetch(
       sbUrl(
         env,
-        `/rest/v1/bookings?reference=ilike.${encodeURIComponent(ref)}&status=eq.confirmed`
+        `/rest/v1/bookings?id=eq.${encodeURIComponent(lookupMapped.id)}&status=eq.confirmed`
       ),
       {
         method: 'PATCH',
@@ -2972,7 +3165,8 @@ async function handleApiInner(
     if (!rows[0]) {
       return jsonResponse(
         { error: 'Final balance payment is only available for confirmed bookings.' },
-        409
+        409,
+        privateHeaders
       );
     }
     const mapped = mapSupabaseBooking(rows[0]);

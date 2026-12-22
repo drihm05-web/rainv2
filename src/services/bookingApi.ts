@@ -72,11 +72,19 @@ export async function submitBookingRequest(
   return readJson<SubmitBookingRequestResponse>(res);
 }
 
-/** Public client tracking lookup by Tattoo-XXXXXX reference. */
+/** Private client tracking lookup by Tattoo-XXXXXX reference + matching booking email (or authenticated session). */
 export async function fetchBookingByReference(
-  reference: string
+  reference: string,
+  email?: string
 ): Promise<ClientBookingStatusView> {
-  const res = await fetch(`/api/bookings/${encodeURIComponent(reference.trim())}`);
+  const headers: Record<string, string> = {};
+  if (email && email.trim()) {
+    headers['X-Booking-Email'] = email.trim().toLowerCase();
+  }
+  const res = await fetch(`/api/bookings/${encodeURIComponent(reference.trim())}`, {
+    credentials: 'same-origin',
+    headers,
+  });
   return readJson<ClientBookingStatusView>(res);
 }
 
@@ -84,12 +92,18 @@ export async function fetchBookingByReference(
 export async function respondToQuote(
   reference: string,
   action: 'accept' | 'decline',
-  reason?: string
+  reason?: string,
+  clientEmail?: string
 ): Promise<ClientBookingStatusView> {
   const res = await fetch(`/api/bookings/${encodeURIComponent(reference.trim())}/respond`, {
     method: 'POST',
+    credentials: 'same-origin',
     headers: MUTATION_HEADERS,
-    body: JSON.stringify({ action, reason }),
+    body: JSON.stringify({
+      action,
+      reason,
+      ...(clientEmail && clientEmail.trim() ? { clientEmail: clientEmail.trim().toLowerCase() } : {}),
+    }),
   });
   return readJson<ClientBookingStatusView>(res);
 }
@@ -97,12 +111,17 @@ export async function respondToQuote(
 /** Step 4: Client uploads 50% deposit EFT proof of payment after accepting quote. */
 export async function uploadDepositProof(
   reference: string,
-  proofOfPayment: { name: string; mimeType: string; base64Data: string }
+  proofOfPayment: { name: string; mimeType: string; base64Data: string },
+  clientEmail?: string
 ): Promise<ClientBookingStatusView> {
   const res = await fetch(`/api/bookings/${encodeURIComponent(reference.trim())}/proof`, {
     method: 'POST',
+    credentials: 'same-origin',
     headers: MUTATION_HEADERS,
-    body: JSON.stringify({ proofOfPayment }),
+    body: JSON.stringify({
+      proofOfPayment,
+      ...(clientEmail && clientEmail.trim() ? { clientEmail: clientEmail.trim().toLowerCase() } : {}),
+    }),
   });
   return readJson<ClientBookingStatusView>(res);
 }
@@ -436,7 +455,8 @@ export async function fetchClientBookings(): Promise<{
 
 export async function uploadFinalBalanceProof(
   reference: string,
-  proofOfPayment: { name: string; mimeType: string; base64Data: string }
+  proofOfPayment: { name: string; mimeType: string; base64Data: string },
+  clientEmail?: string
 ): Promise<ClientBookingStatusView> {
   const res = await fetch(
     `/api/bookings/${encodeURIComponent(reference.trim())}/final-proof`,
@@ -444,7 +464,10 @@ export async function uploadFinalBalanceProof(
       method: 'POST',
       headers: MUTATION_HEADERS,
       credentials: 'same-origin',
-      body: JSON.stringify({ proofOfPayment }),
+      body: JSON.stringify({
+        proofOfPayment,
+        ...(clientEmail && clientEmail.trim() ? { clientEmail: clientEmail.trim().toLowerCase() } : {}),
+      }),
     }
   );
   return readJson<ClientBookingStatusView>(res);

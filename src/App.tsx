@@ -21,6 +21,8 @@ const BookingModal = lazy(() =>
 
 // Code-split secondary & admin routes to keep mobile JS bundles lean
 const AboutPage = lazy(() => import('./pages/AboutPage.tsx').then((m) => ({ default: m.AboutPage })));
+const StylesPage = lazy(() => import('./pages/StylesPage.tsx').then((m) => ({ default: m.StylesPage })));
+const ContactPage = lazy(() => import('./pages/ContactPage.tsx').then((m) => ({ default: m.ContactPage })));
 const AftercarePage = lazy(() => import('./pages/AftercarePage.tsx').then((m) => ({ default: m.AftercarePage })));
 const HealingTimelinePage = lazy(() =>
   import('./pages/HealingTimelinePage.tsx').then((m) => ({ default: m.HealingTimelinePage }))
@@ -45,10 +47,12 @@ const AccountPage = lazy(() =>
 
 const ROUTE_TITLES: Record<string, string> = {
   '/': 'RainSmiles Ink (Pty) Ltd | Custom Tattoo Studio, Midrand',
+  '/styles': 'Tattoo Styles & Portfolio | RainSmiles Ink Midrand',
   '/about': 'About RainSmiles Ink | Artist Story, Values & Partnerships',
   '/aftercare': 'Tattoo Aftercare Guide | RainSmiles Ink Midrand',
   '/healing-timeline': 'Tattoo Healing Timeline | Days 1 to 30+ Recovery',
   '/faq': 'Frequently Asked Questions | RainSmiles Ink',
+  '/contact': 'Contact RainSmiles Ink | Midrand Studio, Hours & Directions',
   '/privacy-policy': 'Privacy Policy & POPIA Notice | RainSmiles Ink (Pty) Ltd',
   '/terms': 'Terms & Conditions | RainSmiles Ink (Pty) Ltd',
   '/track': 'Track Your Booking & Quote | RainSmiles Ink',
@@ -56,6 +60,8 @@ const ROUTE_TITLES: Record<string, string> = {
   '/admin/login': 'Admin Sign In | RainSmiles Ink',
   '/admin': 'Studio Admin Portal | RainSmiles Ink',
 };
+
+const NOINDEX_ROUTES = new Set(['/track', '/account', '/admin', '/admin/login']);
 
 function AppShell() {
   const { pathname, navigate } = useRouter();
@@ -67,6 +73,7 @@ function AppShell() {
   const footerSentinelRef = useRef<HTMLDivElement | null>(null);
 
   const isAdminRoute = pathname.startsWith('/admin');
+  const isHealingRoute = pathname === '/healing-timeline';
 
 
   useEffect(() => {
@@ -86,15 +93,29 @@ function AppShell() {
   }, [isAdminRoute, pathname]);
 
   useEffect(() => {
-    if (pathname === '/styles') {
-      navigate('/', { replace: true });
-      window.setTimeout(() => {
-        document.getElementById('portfolio')?.scrollIntoView({ behavior: 'smooth' });
-      }, 80);
-      return;
-    }
     document.title = ROUTE_TITLES[pathname] || BUSINESS_CONFIG.legalName;
-  }, [pathname, navigate]);
+    const robotsMeta = document.querySelector('meta[name="robots"]');
+    if (robotsMeta) {
+      const isPrivate =
+        NOINDEX_ROUTES.has(pathname) || pathname.startsWith('/admin/') || pathname.startsWith('/track/');
+      const isKnownPublic =
+        pathname in ROUTE_TITLES && !isPrivate;
+      robotsMeta.setAttribute(
+        'content',
+        isPrivate ? 'noindex, nofollow' : isKnownPublic ? 'index, follow' : 'noindex, follow'
+      );
+    }
+    const canonicalLink = document.querySelector('link[rel="canonical"]');
+    if (canonicalLink) {
+      const canonicalPath =
+        pathname === '/'
+          ? '/'
+          : pathname in ROUTE_TITLES
+          ? pathname
+          : '/';
+      canonicalLink.setAttribute('href', `${BUSINESS_CONFIG.canonicalUrl}${canonicalPath}`);
+    }
+  }, [pathname]);
 
   useEffect(() => {
     let active = true;
@@ -145,12 +166,20 @@ function AppShell() {
         );
       case '/about':
         return <AboutPage onOpenBooking={openBooking} />;
+      case '/styles':
+        return <StylesPage onOpenBooking={openBooking} />;
       case '/aftercare':
         return <AftercarePage onOpenBooking={openBooking} />;
       case '/healing-timeline':
-        return <HealingTimelinePage />;
-      case '/styles':
-        return null;
+        return <HealingTimelinePage onOpenBooking={openBooking} />;
+      case '/contact':
+        return (
+          <ContactPage
+            onOpenBooking={openBooking}
+            mapsUrl={profile?.googleMapsUri}
+            phoneNumber={profile?.nationalPhoneNumber}
+          />
+        );
       case '/faq':
         return <FaqPage onOpenBooking={openBooking} />;
       case '/privacy-policy':
@@ -188,7 +217,7 @@ function AppShell() {
     <div className="flex min-h-[100svh] flex-col bg-[#06142B] text-[#F6EFE0]">
       {!isAdminRoute && <SiteHeader onOpenBooking={openBooking} />}
 
-      <main className="flex-1 pb-[calc(6.5rem+env(safe-area-inset-bottom,0px))] sm:pb-20">
+      <main className={`flex-1 ${isHealingRoute ? 'pb-4' : 'pb-[calc(6.5rem+env(safe-area-inset-bottom,0px))] sm:pb-20'}`}>
         <Suspense
           fallback={
             <div className="flex min-h-[50svh] items-center justify-center text-sm text-[#C7B897]">
@@ -207,7 +236,7 @@ function AppShell() {
       )}
 
       {/* Bottom-right stacked WhatsApp + Request Quote controls (safe-area aware, hides over footer) */}
-      {!isAdminRoute && !bookingOpen && (
+      {!isAdminRoute && !isHealingRoute && !bookingOpen && (
         <div
           aria-hidden={footerVisible || undefined}
           className={`fab-safe-bottom fixed right-4 z-30 flex flex-col items-end gap-2.5 transition-all duration-200 sm:right-5 sm:gap-3 ${

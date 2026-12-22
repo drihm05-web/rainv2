@@ -208,6 +208,63 @@ function toClientProfile(c: ClientAccountRecord): ClientAccountProfile {
   };
 }
 
+const BOOKING_REF_REGEX = /^Tattoo-\d{6}$/i;
+const trackLookupHits = new Map<string, number[]>();
+
+function isPrivateAppRoute(pathname: string): boolean {
+  const clean = pathname.split('?')[0] || '/';
+  return (
+    clean === '/track' ||
+    clean.startsWith('/track/') ||
+    clean === '/account' ||
+    clean.startsWith('/account/') ||
+    clean === '/admin' ||
+    clean.startsWith('/admin/')
+  );
+}
+
+function checkTrackRateLimit(req: Request): boolean {
+  const ip = req.ip || req.get('x-forwarded-for')?.split(',')[0]?.trim() || 'unknown';
+  const now = Date.now();
+  const windowMs = 60_000;
+  const recent = (trackLookupHits.get(ip) || []).filter((ts) => now - ts < windowMs);
+  if (recent.length >= 15) {
+    trackLookupHits.set(ip, recent);
+    return false;
+  }
+  recent.push(now);
+  trackLookupHits.set(ip, recent);
+  return true;
+}
+
+function timingSafeEmailMatch(supplied: string, expected: string): boolean {
+  const a = Buffer.from(supplied.trim().toLowerCase(), 'utf8');
+  const b = Buffer.from(expected.trim().toLowerCase(), 'utf8');
+  if (a.length === 0 || b.length === 0 || a.length !== b.length) return false;
+  return crypto.timingSafeEqual(a, b);
+}
+
+function isAuthorizedForBooking(
+  req: Request,
+  booking: BookingRecord,
+  suppliedEmail?: string | null
+): boolean {
+  if (getAuthenticatedSession(req)) return true;
+  const clientSession = getAuthenticatedClientSession(req);
+  if (
+    clientSession &&
+    ((booking.clientId && booking.clientId === clientSession.clientId) ||
+      timingSafeEmailMatch(clientSession.email, booking.clientEmail))
+  ) {
+    return true;
+  }
+  const candidate = (suppliedEmail || '').trim().toLowerCase();
+  if (candidate && timingSafeEmailMatch(candidate, booking.clientEmail)) {
+    return true;
+  }
+  return false;
+}
+
 function isAtLeast18(dob: string): boolean {
   if (!/^\d{4}-\d{2}-\d{2}$/.test(dob)) return false;
   const birth = new Date(`${dob}T00:00:00Z`);
@@ -492,10 +549,7 @@ async function startServer(): Promise<void> {
     res.status(200).send('google-site-verification: google2732ca571baafba4.html');
   });
 
-  // Permanent 301 redirect for removed /styles route (prevents soft-404s and preserves SEO)
-  app.get('/styles', (_req, res) => {
-    res.redirect(301, '/#portfolio');
-  });
+  // /styles is now a real, dedicated indexable portfolio route served via SSR below.
 
   // Body parsing (generous limit solely for validated base64 file uploads)
   app.use('/api/bookings', express.json({ limit: '16mb' }));
@@ -912,22 +966,50 @@ async function startServer(): Promise<void> {
     }
   });
 
-  // --- PUBLIC API: Client Booking Status & Quote Lookup ---
+  // --- PRIVATE API: Client Booking Status & Quote Lookup (ownership verified) ---
   app.get('/api/bookings/:reference', (req, res) => {
-    const ref = String(req.params.reference || '').trim().toLowerCase();
-    const state = loadStore();
-    const booking = state.bookings.find((b) => b.reference.toLowerCase() === ref);
-    if (!booking) {
-      res.status(404).json({ error: 'No booking request found for that reference.' });
+    res.setHeader('Cache-Control', 'private, no-store, no-cache, must-revalidate');
+    res.setHeader('X-Robots-Tag', 'noindex, nofollow');
+    if (!checkTrackRateLimit(req)) {
+      res.status(429).json({ error: 'Too many lookup attempts. Please wait a minute and try again.' });
       return;
     }
-    res.setHeader('Cache-Control', 'private, no-store');
+    const ref = String(req.params.reference || '').trim();
+    if (!BOOKING_REF_REGEX.test(ref)) {
+      res.status(404).json({ error: 'No matching booking was found for that reference and email.' });
+      return;
+    }
+    const suppliedEmail = String(req.get('x-booking-email') || req.query.email || '').trim();
+    const hasSession = Boolean(getAuthenticatedSession(req) || getAuthenticatedClientSession(req));
+    if (!hasSession && !suppliedEmail) {
+      res.status(401).json({
+        error: 'Please provide both your Tattoo-XXXXXX reference and the email used on your booking.',
+      });
+      return;
+    }
+    const state = loadStore();
+    const booking = state.bookings.find((b) => b.reference.toLowerCase() === ref.toLowerCase());
+    if (!booking || !isAuthorizedForBooking(req, booking, suppliedEmail)) {
+      res.status(404).json({ error: 'No matching booking was found for that reference and email.' });
+      return;
+    }
     res.json(toClientStatusView(booking));
   });
 
-  // --- PUBLIC API: Step 3 — Client Accepts or Declines Quotation ---
+  // --- PRIVATE API: Step 3 — Client Accepts or Declines Quotation (ownership verified) ---
   app.post('/api/bookings/:reference/respond', async (req, res) => {
-    const ref = String(req.params.reference || '').trim().toLowerCase();
+    res.setHeader('Cache-Control', 'private, no-store, no-cache, must-revalidate');
+    res.setHeader('X-Robots-Tag', 'noindex, nofollow');
+    if (!checkTrackRateLimit(req)) {
+      res.status(429).json({ error: 'Too many attempts. Please wait a minute and try again.' });
+      return;
+    }
+    const ref = String(req.params.reference || '').trim();
+    if (!BOOKING_REF_REGEX.test(ref)) {
+      res.status(404).json({ error: 'No matching booking was found for that reference and email.' });
+      return;
+    }
+    const suppliedEmail = String(req.body?.clientEmail || req.get('x-booking-email') || '').trim();
     const action = String(req.body?.action || '').trim();
     const reason = String(req.body?.reason || '').trim().slice(0, 400);
 
@@ -938,8 +1020,10 @@ async function startServer(): Promise<void> {
 
     try {
       const updated = await mutateStore((state) => {
-        const booking = state.bookings.find((b) => b.reference.toLowerCase() === ref);
-        if (!booking) throw new Error('NOT_FOUND');
+        const booking = state.bookings.find((b) => b.reference.toLowerCase() === ref.toLowerCase());
+        if (!booking || !isAuthorizedForBooking(req, booking, suppliedEmail)) {
+          throw new Error('NOT_FOUND');
+        }
         if (booking.status !== 'quoted') {
           throw new Error('INVALID_STATE');
         }
@@ -981,7 +1065,7 @@ async function startServer(): Promise<void> {
       res.json(toClientStatusView(updated));
     } catch (err) {
       if (err instanceof Error && err.message === 'NOT_FOUND') {
-        res.status(404).json({ error: 'Booking not found.' });
+        res.status(404).json({ error: 'No matching booking was found for that reference and email.' });
         return;
       }
       if (err instanceof Error && err.message === 'INVALID_STATE') {
@@ -992,9 +1076,20 @@ async function startServer(): Promise<void> {
     }
   });
 
-  // --- PUBLIC API: Step 4 — Upload 50% Deposit POP (ONLY after quote acceptance) ---
+  // --- PRIVATE API: Step 4 — Upload 50% Deposit POP (ONLY after quote acceptance + ownership verified) ---
   app.post('/api/bookings/:reference/proof', async (req, res) => {
-    const ref = String(req.params.reference || '').trim().toLowerCase();
+    res.setHeader('Cache-Control', 'private, no-store, no-cache, must-revalidate');
+    res.setHeader('X-Robots-Tag', 'noindex, nofollow');
+    if (!checkTrackRateLimit(req)) {
+      res.status(429).json({ error: 'Too many attempts. Please wait a minute and try again.' });
+      return;
+    }
+    const ref = String(req.params.reference || '').trim();
+    if (!BOOKING_REF_REGEX.test(ref)) {
+      res.status(404).json({ error: 'No matching booking was found for that reference and email.' });
+      return;
+    }
+    const suppliedEmail = String(req.body?.clientEmail || req.get('x-booking-email') || '').trim();
     const pop = req.body?.proofOfPayment;
     if (!pop?.base64Data) {
       res.status(400).json({ error: 'Please attach your EFT proof of payment (PDF, JPG, or PNG).' });
@@ -1002,9 +1097,9 @@ async function startServer(): Promise<void> {
     }
 
     try {
-      const preCheck = loadStore().bookings.find((b) => b.reference.toLowerCase() === ref);
-      if (!preCheck) {
-        res.status(404).json({ error: 'Booking not found.' });
+      const preCheck = loadStore().bookings.find((b) => b.reference.toLowerCase() === ref.toLowerCase());
+      if (!preCheck || !isAuthorizedForBooking(req, preCheck, suppliedEmail)) {
+        res.status(404).json({ error: 'No matching booking was found for that reference and email.' });
         return;
       }
       if (preCheck.status !== 'accepted' && preCheck.status !== 'rejected') {
@@ -1439,18 +1534,29 @@ async function startServer(): Promise<void> {
     fs.createReadStream(filePath).pipe(res);
   });
 
-  // Same-reference final balance EFT proof upload by signed-in client (or on /track)
+  // Same-reference final balance EFT proof upload by signed-in client (or email-verified on /track)
   app.post('/api/bookings/:reference/final-proof', async (req, res) => {
-    const ref = String(req.params.reference || '').trim().toLowerCase();
+    res.setHeader('Cache-Control', 'private, no-store, no-cache, must-revalidate');
+    res.setHeader('X-Robots-Tag', 'noindex, nofollow');
+    if (!checkTrackRateLimit(req)) {
+      res.status(429).json({ error: 'Too many attempts. Please wait a minute and try again.' });
+      return;
+    }
+    const ref = String(req.params.reference || '').trim();
+    if (!BOOKING_REF_REGEX.test(ref)) {
+      res.status(404).json({ error: 'No matching booking was found for that reference and email.' });
+      return;
+    }
+    const suppliedEmail = String(req.body?.clientEmail || req.get('x-booking-email') || '').trim();
     const pop = req.body?.proofOfPayment;
     if (!pop?.base64Data) {
       res.status(400).json({ error: 'Please attach your final balance proof of payment (PDF, JPG, or PNG).' });
       return;
     }
     try {
-      const preCheck = loadStore().bookings.find((b) => b.reference.toLowerCase() === ref);
-      if (!preCheck) {
-        res.status(404).json({ error: 'Booking not found.' });
+      const preCheck = loadStore().bookings.find((b) => b.reference.toLowerCase() === ref.toLowerCase());
+      if (!preCheck || !isAuthorizedForBooking(req, preCheck, suppliedEmail)) {
+        res.status(404).json({ error: 'No matching booking was found for that reference and email.' });
         return;
       }
       if (preCheck.status !== 'confirmed') {
@@ -2969,9 +3075,10 @@ async function startServer(): Promise<void> {
             .set({
               'Content-Type': 'text/markdown; charset=utf-8',
               Vary: 'Accept',
-              'Cache-Control': pathname.startsWith('/admin')
-                ? 'no-store'
+              'Cache-Control': isPrivateAppRoute(pathname)
+                ? 'private, no-store, no-cache, must-revalidate'
                 : 'public, max-age=0, must-revalidate',
+              ...(isPrivateAppRoute(pathname) ? { 'X-Robots-Tag': 'noindex, nofollow' } : {}),
             })
             .end(markdown);
           return;
@@ -2988,9 +3095,10 @@ async function startServer(): Promise<void> {
           .set({
             'Content-Type': 'text/html; charset=utf-8',
             Vary: 'Accept',
-            'Cache-Control': pathname.startsWith('/admin')
-              ? 'no-store'
+            'Cache-Control': isPrivateAppRoute(pathname)
+              ? 'private, no-store, no-cache, must-revalidate'
               : 'public, max-age=0, must-revalidate',
+            ...(isPrivateAppRoute(pathname) ? { 'X-Robots-Tag': 'noindex, nofollow' } : {}),
           })
           .end(html);
       } catch (err) {
@@ -3007,6 +3115,9 @@ async function startServer(): Promise<void> {
         setHeaders: (res, filePath) => {
           if (/[\\/]assets[\\/].+\.(js|mjs|css)$/i.test(filePath)) {
             res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+          } else if (/[\\/]media[\\/]/i.test(filePath)) {
+            res.setHeader('Accept-Ranges', 'bytes');
+            res.setHeader('Cache-Control', 'public, max-age=2592000, stale-while-revalidate=86400');
           }
         },
       })
@@ -3027,9 +3138,10 @@ async function startServer(): Promise<void> {
           .set({
             'Content-Type': 'text/markdown; charset=utf-8',
             Vary: 'Accept',
-            'Cache-Control': pathname.startsWith('/admin')
-              ? 'no-store'
+            'Cache-Control': isPrivateAppRoute(pathname)
+              ? 'private, no-store, no-cache, must-revalidate'
               : 'public, max-age=0, must-revalidate',
+            ...(isPrivateAppRoute(pathname) ? { 'X-Robots-Tag': 'noindex, nofollow' } : {}),
           })
           .end(markdown);
         return;
@@ -3044,9 +3156,10 @@ async function startServer(): Promise<void> {
         .set({
           'Content-Type': 'text/html; charset=utf-8',
           Vary: 'Accept',
-          'Cache-Control': pathname.startsWith('/admin')
-            ? 'no-store'
+          'Cache-Control': isPrivateAppRoute(pathname)
+            ? 'private, no-store, no-cache, must-revalidate'
             : 'public, max-age=0, must-revalidate',
+          ...(isPrivateAppRoute(pathname) ? { 'X-Robots-Tag': 'noindex, nofollow' } : {}),
         })
         .end(html);
     });

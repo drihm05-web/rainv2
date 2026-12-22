@@ -9,11 +9,12 @@ interface SiteHeaderProps {
 }
 
 const NAV_LINKS = [
+  { to: '/styles', label: 'Styles' },
   { to: '/about', label: 'About' },
   { to: '/aftercare', label: 'Aftercare' },
   { to: '/healing-timeline', label: 'Healing' },
   { to: '/faq', label: 'FAQ' },
-  { to: '/admin', label: 'Admin' },
+  { to: '/contact', label: 'Contact' },
 ] as const;
 
 export function SiteHeader({ onOpenBooking }: SiteHeaderProps) {
@@ -60,8 +61,8 @@ export function SiteHeader({ onOpenBooking }: SiteHeaderProps) {
           </span>
         </Link>
 
-        {/* Zone 2: 5 concise single-line nav links (/styles removed) */}
-        <nav aria-label="Primary Navigation" className="hidden items-center gap-7 md:flex">
+        {/* Zone 2: Concise single-line navigation links */}
+        <nav aria-label="Primary Navigation" className="hidden items-center gap-5 lg:gap-7 md:flex">
           {NAV_LINKS.map((link) => {
             const active =
               pathname === link.to || pathname.startsWith(`${link.to}/`);

@@ -1,7 +1,14 @@
-import { ArrowRight } from 'lucide-react';
+import { useEffect, useRef, useState } from 'react';
+import { ArrowDown, ArrowRight, Pause, Play, Volume2, VolumeX } from 'lucide-react';
 import { Link } from '../lib/router.tsx';
 import { AdSlot } from '../components/AdSlot.tsx';
-import { HealingViewer3DCard } from '../components/HealingViewer3DCard.tsx';
+
+interface HealingTimelinePageProps {
+  onOpenBooking?: () => void;
+}
+
+const HERO_VIDEO_SRC =
+  '/assets/aistudio/RainSmiles_Ink_Storm_Sunflower_Logo_Intro_Slower_2f8a7bb8.mp4';
 
 const PHASES = [
   {
@@ -9,7 +16,7 @@ const PHASES = [
     days: 'Days 1 – 3',
     title: 'Fresh Closure & Initial Response',
     appearance: 'Crisp dark ink, mild redness, gentle warmth, occasional light plasma weeping.',
-    care: 'Keep protected as directed, rinse gently with lukewarm water and mild soap, pat dry with paper towel.',
+    care: 'Keep protected under second-skin film as directed, rinse gently with lukewarm water and mild soap once removed, pat dry with paper towel.',
     normal: 'Slight tenderness similar to a mild sunburn is expected and gradually calms by day three.',
   },
   {
@@ -38,77 +45,205 @@ const PHASES = [
   },
 ];
 
-export function HealingTimelinePage() {
-  return (
-    <div>
-      <HealingViewer3DCard hero />
+export function HealingTimelinePage({ onOpenBooking }: HealingTimelinePageProps) {
+  const videoRef = useRef<HTMLVideoElement | null>(null);
+  const [isPlaying, setIsPlaying] = useState(true);
+  const [isMuted, setIsMuted] = useState(true);
 
-      <article className="mx-auto max-w-4xl px-4 pb-16 pt-10 sm:px-6 lg:px-8 lg:pb-20 lg:pt-12">
-        <p className="max-w-2xl text-sm leading-relaxed text-[#C7B897] sm:text-base">
-          Every skin type heals at its own pace. Use this stage-by-stage guide to know what to expect from day one through full dermal settling.
+  useEffect(() => {
+    const video = videoRef.current;
+    if (!video) return;
+
+    const prefersReducedMotion =
+      typeof window !== 'undefined' &&
+      window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+    if (prefersReducedMotion) {
+      video.pause();
+      setIsPlaying(false);
+      return;
+    }
+
+    const playPromise = video.play();
+    if (playPromise && typeof playPromise.catch === 'function') {
+      playPromise.catch(() => {
+        setIsPlaying(false);
+      });
+    }
+  }, []);
+
+  const togglePlay = () => {
+    const video = videoRef.current;
+    if (!video) return;
+    if (video.paused) {
+      video.play().then(
+        () => setIsPlaying(true),
+        () => setIsPlaying(false)
+      );
+    } else {
+      video.pause();
+      setIsPlaying(false);
+    }
+  };
+
+  const toggleMute = () => {
+    const video = videoRef.current;
+    if (!video) return;
+    const nextMuted = !video.muted;
+    video.muted = nextMuted;
+    setIsMuted(nextMuted);
+  };
+
+  const scrollToGuide = () => {
+    document.getElementById('recovery-guide')?.scrollIntoView({ behavior: 'smooth' });
+  };
+
+  return (
+    <div className="bg-[#0b1224]">
+      {/* Full-bleed Hero Background Video */}
+      <section
+        aria-label="RainSmiles Ink hero video"
+        className="relative min-h-[100svh] w-full overflow-hidden bg-[#06142B]"
+      >
+        <video
+          ref={videoRef}
+          src={HERO_VIDEO_SRC}
+          autoPlay
+          muted={isMuted}
+          loop
+          playsInline
+          preload="metadata"
+          aria-hidden="true"
+          className="absolute inset-0 h-full w-full object-cover object-center"
+        />
+
+        {/* Subtle edge vignette for header legibility and seamless blend into guide */}
+        <div
+          aria-hidden="true"
+          className="pointer-events-none absolute inset-0 bg-gradient-to-b from-[#06142B]/55 via-transparent to-[#0b1224]/80"
+        />
+
+        {/* Minimal unobstructed corner controls */}
+        <div className="pointer-events-none absolute inset-x-0 bottom-0 flex items-end justify-between gap-4 px-4 pb-6 sm:px-6 sm:pb-8 lg:px-10">
+          <button
+            type="button"
+            onClick={scrollToGuide}
+            className="pointer-events-auto inline-flex min-h-[40px] items-center gap-2 rounded-sm border border-[#c8a962]/40 bg-[#06142B]/65 px-3.5 py-2 text-[11px] font-medium uppercase tracking-[0.14em] text-[#f5efe2] backdrop-blur-md transition-colors hover:border-[#e8cf8e] hover:text-[#e8cf8e]"
+          >
+            <span>Recovery Guide</span>
+            <ArrowDown className="h-3.5 w-3.5" aria-hidden="true" />
+          </button>
+
+          <div className="pointer-events-auto flex items-center gap-2">
+            <button
+              type="button"
+              onClick={togglePlay}
+              aria-label={isPlaying ? 'Pause background video' : 'Play background video'}
+              className="inline-flex h-10 w-10 items-center justify-center rounded-sm border border-[#c8a962]/40 bg-[#06142B]/65 text-[#f5efe2] backdrop-blur-md transition-colors hover:border-[#e8cf8e] hover:text-[#e8cf8e]"
+            >
+              {isPlaying ? (
+                <Pause className="h-4 w-4" aria-hidden="true" />
+              ) : (
+                <Play className="h-4 w-4" aria-hidden="true" />
+              )}
+            </button>
+            <button
+              type="button"
+              onClick={toggleMute}
+              aria-label={isMuted ? 'Unmute background video' : 'Mute background video'}
+              className="inline-flex h-10 w-10 items-center justify-center rounded-sm border border-[#c8a962]/40 bg-[#06142B]/65 text-[#f5efe2] backdrop-blur-md transition-colors hover:border-[#e8cf8e] hover:text-[#e8cf8e]"
+            >
+              {isMuted ? (
+                <VolumeX className="h-4 w-4" aria-hidden="true" />
+              ) : (
+                <Volume2 className="h-4 w-4" aria-hidden="true" />
+              )}
+            </button>
+          </div>
+        </div>
+      </section>
+
+      {/* Editorial Days 1-30+ Healing Guide */}
+      <article
+        id="recovery-guide"
+        className="mx-auto max-w-4xl border-t border-[#c8a962]/20 px-4 pb-16 pt-12 sm:px-6 lg:px-8 lg:pb-20 lg:pt-16"
+      >
+        <h1 className="font-display text-2xl font-semibold text-[#e8cf8e] sm:text-3xl">
+          Days 1 to 30+ Recovery Walkthrough
+        </h1>
+        <p className="mt-3 max-w-2xl text-sm leading-relaxed text-[#C7B897] sm:text-base">
+          Every skin type heals at its own pace once your tattoo is wrapped in protective film. Use this stage-by-stage care guide from day one through full dermal settling.
         </p>
 
         <div className="mt-10 space-y-8">
-        {PHASES.map((item) => (
-          <section
-            key={item.phase}
-            className="border border-[#D4A857]/25 bg-[#0B1F3D]/70 p-6 sm:p-8"
-          >
-            <div className="flex flex-wrap items-baseline justify-between gap-2">
-              <span className="font-mono text-xs text-[#D4A857]">{item.phase}</span>
-              <span className="font-mono text-xs tabular-nums text-[#EED084]">{item.days}</span>
-            </div>
-            <h2 className="mt-2 font-display text-xl font-semibold text-[#F6EFE0]">
-              {item.title}
+          {PHASES.map((item) => (
+            <section
+              key={item.phase}
+              className="border border-[#c8a962]/25 bg-[#070b16]/85 p-6 sm:p-8"
+            >
+              <div className="flex flex-wrap items-baseline justify-between gap-2">
+                <span className="font-mono text-xs text-[#c8a962]">{item.phase}</span>
+                <span className="font-mono text-xs tabular-nums text-[#e8cf8e]">{item.days}</span>
+              </div>
+              <h2 className="mt-2 font-display text-xl font-semibold text-[#f5efe2]">
+                {item.title}
+              </h2>
+              <dl className="mt-5 grid gap-4 border-t border-[#c8a962]/15 pt-4 text-sm sm:grid-cols-3">
+                <div>
+                  <dt className="text-xs font-medium uppercase tracking-[0.1em] text-[#c8a962]">
+                    What It Looks Like
+                  </dt>
+                  <dd className="mt-1 text-xs leading-relaxed text-[#C7B897]">{item.appearance}</dd>
+                </div>
+                <div>
+                  <dt className="text-xs font-medium uppercase tracking-[0.1em] text-[#c8a962]">
+                    Daily Focus
+                  </dt>
+                  <dd className="mt-1 text-xs leading-relaxed text-[#C7B897]">{item.care}</dd>
+                </div>
+                <div>
+                  <dt className="text-xs font-medium uppercase tracking-[0.1em] text-[#c8a962]">
+                    Good to Know
+                  </dt>
+                  <dd className="mt-1 text-xs leading-relaxed text-[#C7B897]">{item.normal}</dd>
+                </div>
+              </dl>
+            </section>
+          ))}
+
+          <section className="border border-[#c8a962]/20 bg-[#070b16]/70 p-6 sm:p-8">
+            <h2 className="font-display text-lg font-semibold text-[#e8cf8e]">
+              When to Seek Medical Advice
             </h2>
-            <dl className="mt-5 grid gap-4 border-t border-[#D4A857]/15 pt-4 text-sm sm:grid-cols-3">
-              <div>
-                <dt className="text-xs font-medium uppercase tracking-[0.1em] text-[#D4A857]">
-                  What It Looks Like
-                </dt>
-                <dd className="mt-1 text-xs leading-relaxed text-[#C7B897]">{item.appearance}</dd>
-              </div>
-              <div>
-                <dt className="text-xs font-medium uppercase tracking-[0.1em] text-[#D4A857]">
-                  Daily Focus
-                </dt>
-                <dd className="mt-1 text-xs leading-relaxed text-[#C7B897]">{item.care}</dd>
-              </div>
-              <div>
-                <dt className="text-xs font-medium uppercase tracking-[0.1em] text-[#D4A857]">
-                  Good to Know
-                </dt>
-                <dd className="mt-1 text-xs leading-relaxed text-[#C7B897]">{item.normal}</dd>
-              </div>
-            </dl>
+            <p className="mt-2 text-sm leading-relaxed text-[#C7B897]">
+              Mild redness, slight swelling, and gentle warmth are normal during the first 48 hours after tattooing. If you notice spreading heat, worsening swelling, fever, foul odor, or unusual discharge, consult a qualified healthcare professional promptly. This timeline provides general studio education only and is not medical advice.
+            </p>
           </section>
-        ))}
 
-        <section className="border border-[#D4A857]/20 bg-[#06142B]/70 p-6 sm:p-8">
-          <h2 className="font-display text-lg font-semibold text-[#EED084]">
-            When to Seek Medical Advice
-          </h2>
-          <p className="mt-2 text-sm leading-relaxed text-[#C7B897]">
-            Mild redness, slight swelling, and gentle warmth are normal during the first 48 hours after tattooing. If you notice spreading heat, worsening swelling, fever, foul odor, or unusual discharge, consult a qualified healthcare professional promptly. This timeline provides general studio education only and is not medical advice.
-          </p>
-        </section>
+          <AdSlot placement="healing" slotName="healing-timeline-editorial" format="horizontal" />
 
-        <AdSlot placement="healing" slotName="healing-timeline-editorial" format="horizontal" />
-
-        <div className="flex flex-wrap items-center justify-between gap-4 border-t border-[#D4A857]/20 pt-8">
-          <Link
-            to="/aftercare"
-            className="inline-flex items-center gap-1.5 text-sm font-medium text-[#EED084] hover:text-[#F6EFE0]"
-          >
-            Read Full Aftercare Instructions
-            <ArrowRight className="h-4 w-4" aria-hidden="true" />
-          </Link>
-          <Link
-            to="/faq"
-            className="text-sm text-[#C7B897] hover:text-[#F6EFE0]"
-          >
-            Healing FAQs
-          </Link>
+          <div className="flex flex-wrap items-center justify-between gap-4 border-t border-[#c8a962]/20 pt-8">
+            <Link
+              to="/aftercare"
+              className="inline-flex items-center gap-1.5 text-sm font-medium text-[#e8cf8e] hover:text-[#f5efe2]"
+            >
+              Read Full Aftercare Instructions
+              <ArrowRight className="h-4 w-4" aria-hidden="true" />
+            </Link>
+            <div className="flex items-center gap-4">
+              <Link to="/faq" className="text-sm text-[#C7B897] hover:text-[#f5efe2]">
+                Healing FAQs
+              </Link>
+              {onOpenBooking && (
+                <button
+                  type="button"
+                  onClick={onOpenBooking}
+                  className="rounded-sm border border-[#EED084]/60 bg-[#D4A857] px-4 py-2 text-xs font-semibold tracking-[0.08em] text-[#06142B] transition-colors hover:bg-[#EED084]"
+                >
+                  REQUEST QUOTE
+                </button>
+              )}
+            </div>
           </div>
         </div>
       </article>

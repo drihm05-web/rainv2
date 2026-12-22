@@ -132,16 +132,55 @@ export function AftercarePage({ onOpenBooking }: { onOpenBooking: () => void }) 
 
         <AdSlot placement="aftercare" slotName="aftercare-editorial" format="horizontal" />
 
-        <section className="text-sm leading-relaxed text-[#C7B897]">
-          <h2 className="font-display text-lg font-semibold text-[#F6EFE0]">
-            When to Seek Medical Advice
-          </h2>
-          <p className="mt-2">
-            Mild redness and warmth are expected during the first 48 hours. If you notice spreading heat, worsening swelling, fever, foul odor, or unusual discharge, consult a qualified healthcare professional promptly. This guide provides general studio aftercare information and is not medical advice.
+        <section
+          role="note"
+          aria-labelledby="medical-safety-heading"
+          className="border border-[#F59E0B]/45 bg-[#0B1F3D]/85 p-6 text-sm leading-relaxed text-[#F6EFE0]/90 sm:p-8"
+        >
+          <p className="font-mono text-xs uppercase tracking-[0.14em] text-[#F59E0B]">
+            Medical Safety Notice
           </p>
-          <p className="mt-3">
-            Questions about your piece from {BUSINESS_CONFIG.brandName}? Contact{' '}
-            <a href={`mailto:${BUSINESS_CONFIG.contact.email}`} className="text-[#EED084] underline underline-offset-4">
+          <h2
+            id="medical-safety-heading"
+            className="mt-2 font-display text-xl font-semibold text-[#EED084]"
+          >
+            When to Seek Medical Care
+          </h2>
+          <p className="mt-3 text-[#F6EFE0]">
+            <strong>General studio care guide only — not medical advice.</strong> Following studio
+            aftercare steps supports calm healing, but does not guarantee healing outcomes or
+            prevent infection. Individual skin responses vary.
+          </p>
+          <p className="mt-3 text-[#C7B897]">
+            Seek prompt advice from a qualified healthcare professional or doctor if you experience
+            any of the following warning signs:
+          </p>
+          <ul className="mt-3 grid gap-2 text-sm text-[#F6EFE0]/90 sm:grid-cols-2">
+            {[
+              'Spreading redness around the tattoo',
+              'Worsening swelling or increasing heat',
+              'Fever, chills, or feeling generally unwell',
+              'Severe or escalating pain',
+              'Foul odour coming from the tattooed area',
+              'Unusual, thick, green, or yellow discharge',
+              'Possible allergic reactions (hives, rash, or intense blistering)',
+            ].map((symptom) => (
+              <li key={symptom} className="flex items-start gap-2.5">
+                <span
+                  className="mt-2 h-1.5 w-1.5 shrink-0 rounded-full bg-[#F59E0B]"
+                  aria-hidden="true"
+                />
+                <span>{symptom}</span>
+              </li>
+            ))}
+          </ul>
+          <p className="mt-4 text-xs text-[#C7B897]">
+            For non-medical studio questions about your piece from {BUSINESS_CONFIG.brandName},
+            contact{' '}
+            <a
+              href={`mailto:${BUSINESS_CONFIG.contact.email}`}
+              className="text-[#EED084] underline underline-offset-4"
+            >
               {BUSINESS_CONFIG.contact.email}
             </a>
             .

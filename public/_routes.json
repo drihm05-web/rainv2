@@ -3,6 +3,7 @@
   "include": ["/*"],
   "exclude": [
     "/assets/*",
+    "/media/*",
     "/src/assets/*",
     "/favicon.svg"
   ]

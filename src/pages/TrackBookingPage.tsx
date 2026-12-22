@@ -11,6 +11,7 @@ import {
   Upload,
 } from 'lucide-react';
 import { BUSINESS_CONFIG } from '../config/business.ts';
+import { useClientAuth } from '../context/ClientAuthContext.tsx';
 import { useCms } from '../context/CmsContext.tsx';
 import { Link } from '../lib/router.tsx';
 import {
@@ -48,7 +49,10 @@ const STATUS_LABELS: Record<string, { label: string; color: string }> = {
 
 export function TrackBookingPage() {
   const { cms } = useCms();
+  const { client } = useClientAuth();
   const [refInput, setRefInput] = useState('');
+  const [emailInput, setEmailInput] = useState('');
+  const [verifiedEmail, setVerifiedEmail] = useState('');
   const [booking, setBooking] = useState<ClientBookingStatusView | null>(null);
   const [loading, setLoading] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -70,18 +74,25 @@ export function TrackBookingPage() {
     };
   }, []);
 
-  const loadRef = async (rawRef: string) => {
+  const loadRef = async (rawRef: string, rawEmail?: string) => {
     const clean = rawRef.trim();
+    const cleanEmail = (rawEmail ?? emailInput).trim().toLowerCase();
     if (!clean) return;
+    if (!client && !cleanEmail) {
+      setBooking(null);
+      setError('Please enter both your Tattoo-XXXXXX reference and the email address used on your booking (or sign in to your Client Account).');
+      return;
+    }
     setLoading(true);
     setError(null);
     setMessage(null);
     try {
-      const data = await fetchBookingByReference(clean);
+      const data = await fetchBookingByReference(clean, cleanEmail || undefined);
       setBooking(data);
+      setVerifiedEmail(cleanEmail);
     } catch (err) {
       setBooking(null);
-      const msg = err instanceof Error ? err.message : 'Booking reference not found.';
+      const msg = err instanceof Error ? err.message : 'No matching booking was found.';
       setError(msg);
       showToast(msg, 'error');
     } finally {
@@ -94,13 +105,16 @@ export function TrackBookingPage() {
     const initial = params.get('ref');
     if (initial) {
       setRefInput(initial);
-      loadRef(initial);
+      if (client?.email) {
+        setEmailInput(client.email);
+        void loadRef(initial, client.email);
+      }
     }
-  }, []);
+  }, [client?.email]);
 
   const handleSearch = (e: FormEvent) => {
     e.preventDefault();
-    loadRef(refInput);
+    void loadRef(refInput, emailInput);
   };
 
   const handleRespond = async (action: 'accept' | 'decline') => {
@@ -109,7 +123,12 @@ export function TrackBookingPage() {
     setError(null);
     setMessage(null);
     try {
-      const updated = await respondToQuote(booking.reference, action, declineNote);
+      const updated = await respondToQuote(
+        booking.reference,
+        action,
+        declineNote,
+        verifiedEmail || emailInput || undefined
+      );
       setBooking(updated);
       const nextMsg =
         action === 'accept'
@@ -153,11 +172,15 @@ export function TrackBookingPage() {
     setMessage(null);
     try {
       const base64Data = await fileToBase64(popFile);
-      const updated = await uploadDepositProof(booking.reference, {
-        name: popFile.name,
-        mimeType: popFile.type,
-        base64Data,
-      });
+      const updated = await uploadDepositProof(
+        booking.reference,
+        {
+          name: popFile.name,
+          mimeType: popFile.type,
+          base64Data,
+        },
+        verifiedEmail || emailInput || undefined
+      );
       setBooking(updated);
       setPopFile(null);
       const nextMsg =
@@ -180,11 +203,15 @@ export function TrackBookingPage() {
     setMessage(null);
     try {
       const base64Data = await fileToBase64(file);
-      const updated = await uploadFinalBalanceProof(booking.reference, {
-        name: file.name,
-        mimeType: file.type,
-        base64Data,
-      });
+      const updated = await uploadFinalBalanceProof(
+        booking.reference,
+        {
+          name: file.name,
+          mimeType: file.type,
+          base64Data,
+        },
+        verifiedEmail || emailInput || undefined
+      );
       setBooking(updated);
       setMessage(
         `Final balance proof uploaded under ${booking.reference}. The studio will verify it and mark your session completed.`
@@ -257,22 +284,46 @@ export function TrackBookingPage() {
         </p>
       </header>
 
-      <form onSubmit={handleSearch} className="mt-8 flex flex-col gap-3 sm:flex-row">
-        <input
-          type="text"
-          value={refInput}
-          onChange={(e) => setRefInput(e.target.value)}
-          placeholder="Enter reference (e.g. Tattoo-482910)"
-          className="flex-1 rounded-sm border border-[#D4A857]/35 bg-[#0B1F3D] px-4 py-3 font-mono text-sm text-[#F6EFE0] placeholder:text-[#C7B897]/50"
-        />
-        <button
-          type="submit"
-          disabled={loading}
-          className="inline-flex items-center justify-center gap-2 rounded-sm bg-[#D4A857] px-6 py-3 text-xs font-semibold tracking-[0.1em] text-[#06142B] hover:bg-[#EED084] disabled:opacity-60"
-        >
-          <Search className="h-4 w-4" aria-hidden="true" />
-          {loading ? 'CHECKING…' : 'CHECK STATUS'}
-        </button>
+      <form onSubmit={handleSearch} className="mt-8 space-y-3">
+        <div className="grid gap-3 sm:grid-cols-2">
+          <input
+            type="text"
+            value={refInput}
+            onChange={(e) => setRefInput(e.target.value)}
+            placeholder="Reference (e.g. Tattoo-482910)"
+            aria-label="Booking reference number"
+            autoComplete="off"
+            required
+            className="w-full rounded-sm border border-[#D4A857]/35 bg-[#0B1F3D] px-4 py-3 font-mono text-sm text-[#F6EFE0] placeholder:text-[#C7B897]/50"
+          />
+          <input
+            type="email"
+            value={emailInput}
+            onChange={(e) => setEmailInput(e.target.value)}
+            placeholder={
+              client?.email
+                ? `Signed in as ${client.email}`
+                : 'Email used on booking'
+            }
+            aria-label="Email address used on booking"
+            autoComplete="email"
+            required={!client}
+            className="w-full rounded-sm border border-[#D4A857]/35 bg-[#0B1F3D] px-4 py-3 text-sm text-[#F6EFE0] placeholder:text-[#C7B897]/50"
+          />
+        </div>
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <p className="text-[11px] text-[#C7B897]/85">
+            Private lookup — requires both your reference and matching booking email (or your signed-in account) to protect client quotes and payment uploads.
+          </p>
+          <button
+            type="submit"
+            disabled={loading}
+            className="inline-flex min-h-[44px] items-center justify-center gap-2 rounded-sm bg-[#D4A857] px-6 py-3 text-xs font-semibold tracking-[0.1em] text-[#06142B] hover:bg-[#EED084] disabled:opacity-60"
+          >
+            <Search className="h-4 w-4" aria-hidden="true" />
+            {loading ? 'CHECKING…' : 'CHECK STATUS'}
+          </button>
+        </div>
       </form>
 
       {message && (
