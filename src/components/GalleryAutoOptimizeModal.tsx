@@ -21,10 +21,11 @@ import {
 interface GalleryAutoOptimizeModalProps {
   items: PortfolioEntry[];
   onSaveItemImage: (itemId: string, uploadedUrl: string) => Promise<void>;
+  onSaveBatchItemImages?: (updates: Array<{ itemId: string; uploadedUrl: string }>) => Promise<void>;
   onClose: () => void;
 }
 
-type ItemPhase = 'idle' | 'fetching' | 'analyzing' | 'review' | 'saving' | 'done';
+type ItemPhase = 'idle' | 'fetching' | 'analyzing' | 'review' | 'saving' | 'publishing' | 'done';
 
 interface ActivePreview {
   item: PortfolioEntry;
@@ -48,6 +49,7 @@ function formatKb(bytes: number): string {
 export function GalleryAutoOptimizeModal({
   items,
   onSaveItemImage,
+  onSaveBatchItemImages,
   onClose,
 }: GalleryAutoOptimizeModalProps) {
   // Snapshot eligible items when modal opens so saving doesn't shift indices
@@ -75,6 +77,8 @@ export function GalleryAutoOptimizeModal({
   const autoModeRef = useRef(false);
   const abortRef = useRef<AbortController | null>(null);
   const activeBeforeUrlRef = useRef<string | null>(null);
+  const pendingSavesRef = useRef<Array<{ itemId: string; uploadedUrl: string }>>([]);
+  const prefetchRef = useRef<{ url: string; promise: Promise<Blob> } | null>(null);
 
   pausedRef.current = paused;
   autoModeRef.current = autoMode;
@@ -108,21 +112,45 @@ export function GalleryAutoOptimizeModal({
     setStatusError(null);
     setPhase('fetching');
 
-    const controller = new AbortController();
-    abortRef.current = controller;
+    if (!abortRef.current || abortRef.current.signal.aborted) {
+      abortRef.current = new AbortController();
+    }
+    const controller = abortRef.current;
 
     try {
-      const res = await fetch(item.imageUrl, {
-        credentials: 'same-origin',
-        signal: controller.signal,
-      });
-      if (!res.ok) {
-        throw new Error(`HTTP ${res.status} loading stored image`);
+      let blob: Blob;
+      const prefetched = prefetchRef.current;
+      prefetchRef.current = null;
+      if (prefetched && prefetched.url === item.imageUrl) {
+        blob = await prefetched.promise;
+      } else {
+        const res = await fetch(item.imageUrl, {
+          credentials: 'same-origin',
+          signal: controller.signal,
+        });
+        if (!res.ok) {
+          throw new Error(`HTTP ${res.status} loading stored image`);
+        }
+        blob = await res.blob();
       }
-      const blob = await res.blob();
       if (cancelledRef.current) return null;
       if (!blob.type.startsWith('image/')) {
         throw new Error('Stored file is not a valid image');
+      }
+
+      // Prefetch only network bytes for the next image while current canvas work runs
+      // (keeps peak decoded Image/Canvas memory strictly at 1 photo for iPhone safety)
+      const nextItem = queue[idx + 1];
+      if (nextItem && nextItem.imageUrl.startsWith('/api/media/') && !cancelledRef.current) {
+        const nextPromise = fetch(nextItem.imageUrl, {
+          credentials: 'same-origin',
+          signal: controller.signal,
+        }).then(async (r) => {
+          if (!r.ok) throw new Error(`HTTP ${r.status} loading stored image`);
+          return r.blob();
+        });
+        nextPromise.catch(() => {});
+        prefetchRef.current = { url: nextItem.imageUrl, promise: nextPromise };
       }
 
       const beforeUrl = URL.createObjectURL(blob);
@@ -137,8 +165,8 @@ export function GalleryAutoOptimizeModal({
       }
 
       const enhanced = await adaptiveEnhanceImage(blob, {
-        maxWidth: 1600,
-        jpegQuality: 0.85,
+        maxWidth: 1200,
+        jpegQuality: 0.84,
       });
       if (cancelledRef.current) {
         revokeActiveBeforeUrl();
@@ -170,6 +198,24 @@ export function GalleryAutoOptimizeModal({
     }
   };
 
+  const flushPendingSaves = async (): Promise<boolean> => {
+    const batch = pendingSavesRef.current;
+    if (batch.length === 0 || !onSaveBatchItemImages) return true;
+    pendingSavesRef.current = [];
+    setPhase('publishing');
+    setStatusError(null);
+    try {
+      await onSaveBatchItemImages(batch);
+      return true;
+    } catch (err) {
+      pendingSavesRef.current = batch;
+      const msg =
+        err instanceof Error ? err.message : 'Failed to publish optimized gallery batch.';
+      setStatusError(msg);
+      return false;
+    }
+  };
+
   const commitEnhanced = async (active: ActivePreview): Promise<boolean> => {
     setPhase('saving');
     setStatusError(null);
@@ -182,12 +228,19 @@ export function GalleryAutoOptimizeModal({
           .slice(0, 40) || active.item.id;
       const uploadRes = await uploadAdminMedia(active.enhanced.dataUrl, `${slug}-opt.jpg`);
       if (cancelledRef.current) return false;
-      await onSaveItemImage(active.item.id, uploadRes.url);
+      if (onSaveBatchItemImages) {
+        pendingSavesRef.current = [
+          ...pendingSavesRef.current.filter((entry) => entry.itemId !== active.item.id),
+          { itemId: active.item.id, uploadedUrl: uploadRes.url },
+        ];
+      } else {
+        await onSaveItemImage(active.item.id, uploadRes.url);
+      }
       setSavedCount((c) => c + 1);
       appendLog(
         active.item.id,
         active.item.title || 'Portfolio piece',
-        `Saved · ${formatAdaptiveSummary(active.enhanced.stats)} (${formatKb(active.beforeBytes)} → ${formatKb(active.enhanced.stats.outputBytes)})`,
+        `Optimized · ${formatAdaptiveSummary(active.enhanced.stats)} (${formatKb(active.beforeBytes)} → ${formatKb(active.enhanced.stats.outputBytes)})`,
         'ok'
       );
       return true;
@@ -204,10 +257,12 @@ export function GalleryAutoOptimizeModal({
     if (cancelledRef.current) return;
     if (nextIdx >= queue.length) {
       revokeActiveBeforeUrl();
+      prefetchRef.current = null;
+      const publishedOk = await flushPendingSaves();
       setPreview(null);
       setAutoMode(false);
       setPaused(false);
-      setPhase('done');
+      setPhase(publishedOk ? 'done' : 'review');
       return;
     }
 
@@ -219,6 +274,9 @@ export function GalleryAutoOptimizeModal({
       if (autoModeRef.current && !pausedRef.current) {
         await advanceTo(nextIdx + 1);
       } else {
+        if (pausedRef.current) {
+          await flushPendingSaves();
+        }
         setPhase('review');
       }
       return;
@@ -226,7 +284,10 @@ export function GalleryAutoOptimizeModal({
 
     if (autoModeRef.current && !pausedRef.current) {
       // Skip saving if already well balanced and already reasonably sized
-      if (analyzed.enhanced.stats.alreadyBalanced && analyzed.beforeBytes <= analyzed.enhanced.stats.outputBytes * 1.05) {
+      if (
+        analyzed.enhanced.stats.alreadyBalanced &&
+        analyzed.beforeBytes <= analyzed.enhanced.stats.outputBytes * 1.05
+      ) {
         setSkippedCount((c) => c + 1);
         appendLog(
           analyzed.item.id,
@@ -241,6 +302,7 @@ export function GalleryAutoOptimizeModal({
       if (!cancelledRef.current && !pausedRef.current && autoModeRef.current) {
         await advanceTo(nextIdx + 1);
       } else if (!cancelledRef.current) {
+        await flushPendingSaves();
         setPhase('review');
       }
       return;
@@ -298,12 +360,17 @@ export function GalleryAutoOptimizeModal({
     }
   };
 
-  const handleCancel = () => {
+  const handleCancel = async () => {
+    if (phase === 'publishing') return;
     cancelledRef.current = true;
     abortRef.current?.abort();
+    prefetchRef.current = null;
     revokeActiveBeforeUrl();
     setAutoMode(false);
     setPaused(false);
+    if (pendingSavesRef.current.length > 0 && onSaveBatchItemImages) {
+      await flushPendingSaves();
+    }
     onClose();
   };
 
@@ -328,7 +395,7 @@ export function GalleryAutoOptimizeModal({
 
   const completed = savedCount + skippedCount + failedCount;
   const pct = queue.length > 0 ? Math.min(100, Math.round((completed / queue.length) * 100)) : 100;
-  const isBusy = phase === 'fetching' || phase === 'analyzing' || phase === 'saving';
+  const isBusy = phase === 'fetching' || phase === 'analyzing' || phase === 'saving' || phase === 'publishing';
 
   return (
     <div
@@ -353,9 +420,10 @@ export function GalleryAutoOptimizeModal({
           </div>
           <button
             type="button"
-            onClick={handleCancel}
+            onClick={() => void handleCancel()}
+            disabled={phase === 'publishing'}
             aria-label="Close optimizer"
-            className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-sm border border-[#D4A857]/30 text-[#C7B897] hover:border-[#EED084] hover:text-[#F6EFE0]"
+            className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-sm border border-[#D4A857]/30 text-[#C7B897] hover:border-[#EED084] hover:text-[#F6EFE0] disabled:opacity-50"
           >
             <X className="h-4 w-4" aria-hidden="true" />
           </button>
@@ -433,7 +501,8 @@ export function GalleryAutoOptimizeModal({
                   <span>
                     {phase === 'fetching' && `Fetching "${queue[index]?.title || 'image'}" (${index + 1}/${queue.length})…`}
                     {phase === 'analyzing' && `Analyzing histogram & enhancing "${queue[index]?.title || 'image'}"…`}
-                    {phase === 'saving' && `Saving optimized JPEG for "${queue[index]?.title || 'image'}"…`}
+                    {phase === 'saving' && `Uploading optimized JPEG for "${queue[index]?.title || 'image'}"…`}
+                    {phase === 'publishing' && 'Publishing optimized gallery updates live…'}
                   </span>
                 </div>
               )}
@@ -583,8 +652,9 @@ export function GalleryAutoOptimizeModal({
             )}
             <button
               type="button"
-              onClick={handleCancel}
-              className="inline-flex min-h-[42px] items-center rounded-sm border border-[#D4A857]/25 px-3.5 py-2 text-xs text-[#C7B897] hover:border-[#F43F5E]/50 hover:text-[#F43F5E]"
+              onClick={() => void handleCancel()}
+              disabled={phase === 'publishing'}
+              className="inline-flex min-h-[42px] items-center rounded-sm border border-[#D4A857]/25 px-3.5 py-2 text-xs text-[#C7B897] hover:border-[#F43F5E]/50 hover:text-[#F43F5E] disabled:opacity-50"
             >
               {phase === 'done' ? 'Close' : 'Cancel'}
             </button>
@@ -592,21 +662,45 @@ export function GalleryAutoOptimizeModal({
 
           {phase === 'review' && (
             <div className="flex w-full items-center gap-2 sm:w-auto">
-              <button
-                type="button"
-                onClick={handleSkipCurrent}
-                className="inline-flex min-h-[44px] flex-1 items-center justify-center rounded-sm border border-[#D4A857]/35 px-4 py-2 text-xs text-[#C7B897] hover:border-[#EED084] hover:text-[#F6EFE0] sm:flex-none"
-              >
-                Skip
-              </button>
-              {preview && (
+              {preview ? (
+                <>
+                  <button
+                    type="button"
+                    onClick={handleSkipCurrent}
+                    className="inline-flex min-h-[44px] flex-1 items-center justify-center rounded-sm border border-[#D4A857]/35 px-4 py-2 text-xs text-[#C7B897] hover:border-[#EED084] hover:text-[#F6EFE0] sm:flex-none"
+                  >
+                    Skip
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void handleConfirmCurrent()}
+                    className="inline-flex min-h-[44px] flex-1 items-center justify-center gap-1.5 rounded-sm bg-[#D4A857] px-5 py-2 text-xs font-semibold text-[#06142B] hover:bg-[#EED084] sm:flex-none"
+                  >
+                    <CheckCircle2 className="h-4 w-4" aria-hidden="true" />
+                    Save &amp; Next
+                  </button>
+                </>
+              ) : pendingSavesRef.current.length > 0 ? (
                 <button
                   type="button"
-                  onClick={() => void handleConfirmCurrent()}
+                  onClick={() =>
+                    void (async () => {
+                      const ok = await flushPendingSaves();
+                      if (ok) setPhase('done');
+                    })()
+                  }
                   className="inline-flex min-h-[44px] flex-1 items-center justify-center gap-1.5 rounded-sm bg-[#D4A857] px-5 py-2 text-xs font-semibold text-[#06142B] hover:bg-[#EED084] sm:flex-none"
                 >
                   <CheckCircle2 className="h-4 w-4" aria-hidden="true" />
-                  Save &amp; Next
+                  Retry Publish ({pendingSavesRef.current.length})
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={handleSkipCurrent}
+                  className="inline-flex min-h-[44px] flex-1 items-center justify-center rounded-sm border border-[#D4A857]/35 px-4 py-2 text-xs text-[#C7B897] hover:border-[#EED084] hover:text-[#F6EFE0] sm:flex-none"
+                >
+                  Skip to Next
                 </button>
               )}
             </div>

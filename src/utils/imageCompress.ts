@@ -64,13 +64,14 @@ export async function compressImageForUpload(
 
     const natW = img.naturalWidth || 1;
     const natH = img.naturalHeight || 1;
+    const longestSide = Math.max(natW, natH);
 
     // Leave already-optimized files untouched
-    if (natW <= options.maxWidth && file.size <= skipBytes) {
+    if (longestSide <= options.maxWidth && file.size <= skipBytes) {
       return file;
     }
 
-    const scale = natW > options.maxWidth ? options.maxWidth / natW : 1;
+    const scale = longestSide > options.maxWidth ? options.maxWidth / longestSide : 1;
     const outW = Math.max(1, Math.round(natW * scale));
     const outH = Math.max(1, Math.round(natH * scale));
 
@@ -102,7 +103,7 @@ export async function compressImageForUpload(
     if (!blob) return file;
 
     // Avoid inflating a PNG that had transparency if resizing didn't reduce size
-    if (preserveAlpha && natW <= options.maxWidth && blob.size >= file.size) {
+    if (preserveAlpha && longestSide <= options.maxWidth && blob.size >= file.size) {
       return file;
     }
 

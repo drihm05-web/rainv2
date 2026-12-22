@@ -40,7 +40,7 @@ import {
   type ClientSessionPayload,
   type SessionPayload,
 } from './server/store.ts';
-import { sanitizeCmsContent } from './server/cmsSanitize.ts';
+import { redactPublicCms, sanitizeCmsContent } from './server/cmsSanitize.ts';
 import { dispatchStudioNotification } from './server/notifications.ts';
 import {
   buildLlmsFullTxt,
@@ -560,6 +560,13 @@ async function startServer(): Promise<void> {
 
   // --- PUBLIC API: CMS Content (no-store so admin edits & removals appear immediately) ---
   app.get('/api/cms', (_req, res) => {
+    const state = loadStore();
+    res.setHeader('Cache-Control', 'no-store');
+    res.json(redactPublicCms(state.cms));
+  });
+
+  // --- ADMIN API: Unredacted CMS Content for Admin Dashboard ---
+  app.get('/api/admin/cms', requireAdmin, (_req, res) => {
     const state = loadStore();
     res.setHeader('Cache-Control', 'no-store');
     res.json(state.cms);

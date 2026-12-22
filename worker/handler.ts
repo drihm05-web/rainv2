@@ -1316,17 +1316,22 @@ async function persistEdgeCms(
   ctx?: CfExecutionContext
 ): Promise<boolean> {
   memCmsCache = { data: updated, expiresAt: Date.now() + 60_000 };
-  await purgeEdgePublicHtmlCaches(ctx);
+  void purgeEdgePublicHtmlCaches(ctx);
   writeEdgeCacheJson(EDGE_CMS_CACHE_URL, updated, 600, ctx);
 
   let persisted = false;
-  if (env.PROFILE_CACHE) {
-    await env.PROFILE_CACHE.put(CMS_CACHE_KEY, JSON.stringify(updated), {
-      expirationTtl: 86400,
-    }).catch(() => {});
-    persisted = true;
-  }
-  if (hasSupabaseService(env)) {
+  const kvPutPromise = env.PROFILE_CACHE
+    ? env.PROFILE_CACHE.put(CMS_CACHE_KEY, JSON.stringify(updated), {
+        expirationTtl: 86400,
+      })
+        .then(() => {
+          persisted = true;
+        })
+        .catch(() => {})
+    : Promise.resolve();
+
+  const supabasePromise = (async () => {
+    if (!hasSupabaseService(env)) return;
     const cmsRes = await fetch(sbUrl(env, '/rest/v1/studio_cms?on_conflict=id'), {
       method: 'POST',
       headers: supabaseHeaders(env, { Prefer: 'resolution=merge-duplicates,return=minimal' }),
@@ -1364,7 +1369,9 @@ async function persistEdgeCms(
         persisted = true;
       }
     }
-  }
+  })();
+
+  await Promise.all([kvPutPromise, supabasePromise]);
   return persisted;
 }
 
@@ -2092,8 +2099,16 @@ function mediaVersionTag(dataUri: string): string {
   return `${len.toString(36)}-${(h >>> 0).toString(36)}`;
 }
 
+function isAssetMediaRef(url?: string | null): boolean {
+  return typeof url === 'string' && /^\/api\/media\/asset-[a-f0-9]+/i.test(url.trim());
+}
+
 function isExternalizedMediaRef(url?: string | null): boolean {
-  return typeof url === 'string' && /^\/api\/media\/[^/?#]+/.test(url.trim());
+  if (typeof url !== 'string') return false;
+  const trimmed = url.trim();
+  if (!/^\/api\/media\/[^/?#]+/.test(trimmed)) return false;
+  // Content-addressed asset URLs are self-contained and never need rehydration from main CMS
+  return !isAssetMediaRef(trimmed);
 }
 
 function containsExternalizedMediaRef(cms: CmsContent): boolean {
@@ -2125,6 +2140,151 @@ function isRealStoredMedia(url?: string | null): boolean {
   if (!url) return false;
   const trimmed = url.trim();
   return trimmed.length > 0 && !isExternalizedMediaRef(trimmed);
+}
+
+function extForDataUri(dataUri: string): string {
+  if (dataUri.startsWith('data:video/webm')) return '.webm';
+  if (dataUri.startsWith('data:video/mp4')) return '.mp4';
+  if (dataUri.startsWith('data:image/png')) return '.png';
+  if (dataUri.startsWith('data:image/webp')) return '.webp';
+  if (dataUri.startsWith('data:image/svg+xml')) return '.svg';
+  if (dataUri.startsWith('data:application/pdf')) return '.pdf';
+  return '.jpg';
+}
+
+async function computeSha256ShortHex(bytes: Uint8Array): Promise<string> {
+  const digest = await crypto.subtle.digest('SHA-256', bytes.slice().buffer as ArrayBuffer);
+  return Array.from(new Uint8Array(digest))
+    .slice(0, 8)
+    .map((b) => b.toString(16).padStart(2, '0'))
+    .join('');
+}
+
+function warmEdgeMediaCache(
+  assetUrl: string,
+  mime: string,
+  bytes: Uint8Array,
+  ctx?: CfExecutionContext
+): void {
+  const cache = getEdgeCacheStorage();
+  if (!cache) return;
+  const cacheKeyUrl = `https://rainsmilesink.co.za${assetUrl}`;
+  const res = new Response(bytes.slice().buffer as ArrayBuffer, {
+    status: 200,
+    headers: {
+      'Content-Type': mime,
+      'Content-Length': String(bytes.byteLength),
+      'Cache-Control': 'public, max-age=31536000, immutable',
+    },
+  });
+  const p = cache.put(cacheKeyUrl, res).catch(() => {});
+  if (ctx?.waitUntil) ctx.waitUntil(p);
+}
+
+async function persistEdgeMediaAsset(
+  env: CloudflareEnv,
+  dataUri: string,
+  ctx?: CfExecutionContext
+): Promise<string | null> {
+  if (!hasSupabaseService(env)) return null;
+  if (!dataUri.startsWith('data:')) return null;
+  const parsed = parseDataUri(dataUri);
+  if (!parsed || parsed.bytes.byteLength === 0) return null;
+  // Keep very large videos (> 8 MB) on direct fallback if DB rejects oversized JSONB rows
+  if (dataUri.length > 11 * 1024 * 1024) return null;
+
+  const hash = await computeSha256ShortHex(parsed.bytes);
+  const ext = extForDataUri(dataUri);
+  const assetUrl = `/api/media/asset-${hash}${ext}?v=${hash}`;
+
+  const res = await fetchWithTimeout(
+    sbUrl(env, '/rest/v1/studio_cms?on_conflict=id'),
+    {
+      method: 'POST',
+      headers: supabaseHeaders(env, { Prefer: 'resolution=merge-duplicates,return=minimal' }),
+      body: JSON.stringify({
+        id: `media:${hash}`,
+        content: { mime: parsed.mime, dataUri },
+        updated_at: new Date().toISOString(),
+      }),
+    },
+    12000
+  ).catch(() => null);
+
+  if (!res || !res.ok) return null;
+
+  warmEdgeMediaCache(assetUrl, parsed.mime, parsed.bytes, ctx);
+  return assetUrl;
+}
+
+async function migrateCmsDataUrisToAssets(
+  env: CloudflareEnv,
+  cms: CmsContent,
+  ctx?: CfExecutionContext
+): Promise<CmsContent> {
+  if (!hasSupabaseService(env)) return cms;
+
+  const rawUrls: string[] = [];
+  const collect = (val?: string | null) => {
+    if (typeof val === 'string' && val.startsWith('data:')) {
+      rawUrls.push(val);
+    }
+  };
+
+  collect(cms.home?.heroBackgroundUrl);
+  collect(cms.home?.heroPosterUrl);
+  collect(cms.about?.heroBackgroundUrl);
+  collect(cms.about?.artistImageUrl);
+  for (const item of cms.portfolioItems) collect(item.imageUrl);
+  for (const item of cms.healedGallery) collect(item.imageUrl);
+
+  if (rawUrls.length === 0) return cms;
+
+  const uniqueUris = Array.from(new Set(rawUrls));
+  const resolvedMap = new Map<string, string>();
+  const BATCH_SIZE = 4;
+
+  for (let i = 0; i < uniqueUris.length; i += BATCH_SIZE) {
+    const chunk = uniqueUris.slice(i, i + BATCH_SIZE);
+    await Promise.all(
+      chunk.map(async (uri) => {
+        const assetUrl = await persistEdgeMediaAsset(env, uri, ctx);
+        if (assetUrl) {
+          resolvedMap.set(uri, assetUrl);
+        }
+      })
+    );
+  }
+
+  if (resolvedMap.size === 0) return cms;
+  const swap = (val?: string | null): string => {
+    if (!val) return '';
+    return resolvedMap.get(val) || val;
+  };
+
+  return {
+    ...cms,
+    home: {
+      ...cms.home,
+      heroBackgroundUrl: swap(cms.home?.heroBackgroundUrl),
+      heroPosterUrl: swap(cms.home?.heroPosterUrl),
+    },
+    about: cms.about
+      ? {
+          ...cms.about,
+          heroBackgroundUrl: swap(cms.about.heroBackgroundUrl),
+          artistImageUrl: swap(cms.about.artistImageUrl),
+        }
+      : cms.about,
+    portfolioItems: cms.portfolioItems.map((item) => ({
+      ...item,
+      imageUrl: swap(item.imageUrl),
+    })),
+    healedGallery: cms.healedGallery.map((item) => ({
+      ...item,
+      imageUrl: swap(item.imageUrl),
+    })),
+  };
 }
 
 function rehydrateCmsMedia(incoming: CmsContent, existing: CmsContent | null): CmsContent {
@@ -2281,6 +2441,25 @@ async function resolveEdgeMedia(
   ctx?: CfExecutionContext
 ): Promise<{ mime: string; bytes: Uint8Array } | null> {
   const name = safeDecodeSegment(rawName).replace(/\.[a-zA-Z0-9]+$/, '');
+
+  // Fast single-row lookup for content-addressed asset rows (`media:<hash>`)
+  const assetMatch = name.match(/^asset-([a-f0-9]+)$/i);
+  if (assetMatch?.[1] && hasSupabaseService(env)) {
+    const hash = assetMatch[1].toLowerCase();
+    const res = await fetchWithTimeout(
+      sbUrl(env, `/rest/v1/studio_cms?select=content&id=eq.${encodeURIComponent(`media:${hash}`)}&limit=1`),
+      { headers: supabaseHeaders(env) },
+      8000
+    ).catch(() => null);
+    if (res && res.ok) {
+      const rows = (await res.json().catch(() => [])) as Array<{ content?: { dataUri?: string } }>;
+      const dataUri = rows[0]?.content?.dataUri;
+      if (dataUri) {
+        return parseDataUri(dataUri);
+      }
+    }
+  }
+
   const { cms } = await fetchEdgeCmsWithMeta(env, ctx);
   if (!cms) return null;
 
@@ -2302,6 +2481,10 @@ async function resolveEdgeMedia(
       cms.portfolioItems.find((p) => p.id === id) ||
       cms.portfolioItems[Number(id)];
     if (item?.imageUrl) {
+      if (isAssetMediaRef(item.imageUrl)) {
+        const refMatch = item.imageUrl.match(/\/api\/media\/(asset-[a-f0-9]+)/i);
+        if (refMatch?.[1]) return resolveEdgeMedia(env, refMatch[1], ctx);
+      }
       return parseDataUri(item.imageUrl);
     }
   }
@@ -2311,6 +2494,10 @@ async function resolveEdgeMedia(
       cms.healedGallery.find((h) => h.id === id) ||
       cms.healedGallery[Number(id)];
     if (item?.imageUrl) {
+      if (isAssetMediaRef(item.imageUrl)) {
+        const refMatch = item.imageUrl.match(/\/api\/media\/(asset-[a-f0-9]+)/i);
+        if (refMatch?.[1]) return resolveEdgeMedia(env, refMatch[1], ctx);
+      }
       return parseDataUri(item.imageUrl);
     }
   }
@@ -2328,14 +2515,30 @@ async function handleApiInner(
   const mediaMatch = pathname.match(/^\/api\/media\/([^/]+)$/);
   if (mediaMatch && (request.method === 'GET' || request.method === 'HEAD')) {
     const mediaName = mediaMatch[1]!;
+    const versionParam = url.searchParams.get('v') || '';
+    const isVersioned = Boolean(versionParam);
+    const cacheControl = isVersioned
+      ? 'public, max-age=31536000, immutable'
+      : 'public, max-age=86400, stale-while-revalidate=604800';
+
+    const edgeCache = isVersioned ? getEdgeCacheStorage() : null;
+    const edgeCacheKey = `https://rainsmilesink.co.za${pathname}?v=${encodeURIComponent(versionParam)}`;
+    if (edgeCache) {
+      const cached = await edgeCache.match(edgeCacheKey).catch(() => null);
+      if (cached) {
+        const hitHeaders = new Headers(cached.headers);
+        hitHeaders.set('Cache-Control', cacheControl);
+        return new Response(request.method === 'HEAD' ? null : cached.body, {
+          status: 200,
+          headers: hitHeaders,
+        });
+      }
+    }
+
     const media = await resolveEdgeMedia(env, mediaName, ctx);
     if (!media) {
       return jsonResponse({ error: 'Media not found.' }, 404);
     }
-    const isVersioned = Boolean(url.searchParams.get('v'));
-    const cacheControl = isVersioned
-      ? 'public, max-age=31536000, immutable'
-      : 'public, max-age=86400, stale-while-revalidate=604800';
     const etag = `"${mediaName}-${media.bytes.byteLength}"`;
     if (request.headers.get('if-none-match') === etag) {
       return new Response(null, {
@@ -2346,14 +2549,21 @@ async function handleApiInner(
         },
       });
     }
-    return new Response(request.method === 'HEAD' ? null : (media.bytes.slice().buffer as ArrayBuffer), {
+    const headers: Record<string, string> = {
+      'Content-Type': media.mime,
+      'Content-Length': String(media.bytes.byteLength),
+      'Cache-Control': cacheControl,
+      ETag: etag,
+    };
+    const bodyBuf = media.bytes.slice().buffer as ArrayBuffer;
+    if (edgeCache) {
+      const cacheRes = new Response(bodyBuf.slice(0), { status: 200, headers });
+      const putPromise = edgeCache.put(edgeCacheKey, cacheRes).catch(() => {});
+      if (ctx?.waitUntil) ctx.waitUntil(putPromise);
+    }
+    return new Response(request.method === 'HEAD' ? null : bodyBuf, {
       status: 200,
-      headers: {
-        'Content-Type': media.mime,
-        'Content-Length': String(media.bytes.byteLength),
-        'Cache-Control': cacheControl,
-        ETag: etag,
-      },
+      headers,
     });
   }
 
@@ -4032,7 +4242,7 @@ Return ONLY the raw JSON object.`,
       });
     }
 
-    // Admin CMS update (rehydrates /api/media/* refs so existing stored data: URIs are never overwritten)
+    // Admin CMS update (only fetches existing CMS if legacy /api/media/ refs remain, and migrates inline data URIs to asset rows)
     if (pathname === '/api/admin/cms' && request.method === 'PUT') {
       try {
         const body = await request.json();
@@ -4055,14 +4265,15 @@ Return ONLY the raw JSON object.`,
           existingCms = existingMeta.cms;
         }
         const rehydrated = rehydrateCmsMedia(sanitized, existingCms);
-        const persisted = await persistEdgeCms(env, rehydrated, undefined, ctx);
+        const migrated = await migrateCmsDataUrisToAssets(env, rehydrated, ctx);
+        const persisted = await persistEdgeCms(env, migrated, undefined, ctx);
         if (!persisted && hasSupabaseService(env)) {
           return jsonResponse(
             { error: 'Could not persist CMS changes to Supabase. Check SUPABASE_SECRET_KEY permissions.' },
             502
           );
         }
-        return jsonResponse(externalizeCmsMedia(rehydrated));
+        return jsonResponse(externalizeCmsMedia(migrated));
       } catch (err) {
         return jsonResponse(
           { error: err instanceof Error ? err.message : 'Invalid CMS payload.' },
@@ -4232,7 +4443,7 @@ Return ONLY the raw JSON object.`,
       }
     }
 
-    // Admin CMS image / video / PDF upload (returns verified data URI safe for edge storage)
+    // Admin CMS image / video / PDF upload (stores content-addressed asset row & returns compact URL)
     if (pathname === '/api/admin/media' && request.method === 'POST') {
       const body = (await request.json().catch(() => ({}))) as {
         base64Data?: string;
@@ -4264,9 +4475,10 @@ Return ONLY the raw JSON object.`,
           400
         );
       }
+      const assetUrl = await persistEdgeMediaAsset(env, raw, ctx);
       return jsonResponse(
         {
-          url: raw,
+          url: assetUrl || raw,
           originalName: String(body.originalName || 'media').slice(0, 80),
           kind: isVideo ? 'video' : isPdf ? 'pdf' : 'image',
         },

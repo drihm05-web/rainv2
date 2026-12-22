@@ -143,7 +143,8 @@ export async function resizeRawToJpeg(
   const quality = options.jpegQuality ?? DEFAULT_JPEG_QUALITY;
   const loaded = await loadDrawable(source);
   try {
-    const scale = loaded.width > maxWidth ? maxWidth / loaded.width : 1;
+    const longestSide = Math.max(loaded.width, loaded.height);
+    const scale = longestSide > maxWidth ? maxWidth / longestSide : 1;
     const outW = Math.max(1, Math.round(loaded.width * scale));
     const outH = Math.max(1, Math.round(loaded.height * scale));
     const canvas = document.createElement('canvas');
@@ -237,7 +238,8 @@ export async function adaptiveEnhanceImage(
   const loaded = await loadDrawable(source);
 
   try {
-    const scale = loaded.width > maxWidth ? maxWidth / loaded.width : 1;
+    const longestSide = Math.max(loaded.width, loaded.height);
+    const scale = longestSide > maxWidth ? maxWidth / longestSide : 1;
     const width = Math.max(1, Math.round(loaded.width * scale));
     const height = Math.max(1, Math.round(loaded.height * scale));
 

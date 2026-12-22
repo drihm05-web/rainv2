@@ -513,6 +513,45 @@ export function AdminCmsPanel() {
     setErrorMsg(null);
   };
 
+  const handleSaveBatchItemImages = async (
+    updates: Array<{ itemId: string; uploadedUrl: string }>
+  ) => {
+    if (updates.length === 0) return;
+    const urlById = new Map(updates.map((u) => [u.itemId, u.uploadedUrl]));
+    const current = draftRef.current;
+    const normalizedCats = Array.from(
+      new Set([
+        'Main',
+        ...current.portfolioCategories.map((c) => c.trim()).filter(Boolean),
+      ])
+    );
+    const payload: CmsContent = {
+      ...current,
+      portfolioCategories: normalizedCats,
+      portfolioItems: current.portfolioItems.map((item) => {
+        const nextUrl = urlById.get(item.id);
+        return {
+          ...item,
+          ...(nextUrl ? { imageUrl: nextUrl } : {}),
+          category: normalizedCats.includes(item.category.trim())
+            ? item.category.trim()
+            : 'Main',
+        };
+      }),
+    };
+    const saved = await saveAdminCms(payload);
+    draftRef.current = saved;
+    setCmsLocal(saved);
+    setDraft(structuredClone(saved));
+    setDirty(false);
+    setErrorMsg(null);
+    setStatusMsg(
+      `Published ${updates.length} optimized portfolio ${
+        updates.length === 1 ? 'image' : 'images'
+      } live.`
+    );
+  };
+
   const handleAddHealedItem = () => {
     const newItem: HealedGalleryItem = {
       id: makeId('hl'),
@@ -1566,6 +1605,7 @@ export function AdminCmsPanel() {
                 <GalleryAutoOptimizeModal
                   items={draft.portfolioItems}
                   onSaveItemImage={handleSaveOptimizedItemImage}
+                  onSaveBatchItemImages={handleSaveBatchItemImages}
                   onClose={() => setShowAutoOptimizeModal(false)}
                 />
               </Suspense>
