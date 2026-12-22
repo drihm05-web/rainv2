@@ -15,6 +15,7 @@ import {
 } from 'lucide-react';
 import { useCms } from '../context/CmsContext.tsx';
 import {
+  fetchAdminCms,
   recoverAdminCmsMedia,
   saveAdminCms,
   uploadAdminMedia,
@@ -133,6 +134,7 @@ export function AdminCmsPanel() {
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [showBulkUpload, setShowBulkUpload] = useState(false);
   const [showAutoOptimizeModal, setShowAutoOptimizeModal] = useState(false);
+  const [adminCmsLoaded, setAdminCmsLoaded] = useState(false);
   const draftRef = useRef<CmsContent>(draft);
   draftRef.current = draft;
 
@@ -157,10 +159,27 @@ export function AdminCmsPanel() {
   const [newBlackoutDate, setNewBlackoutDate] = useState('');
 
   useEffect(() => {
-    if (!dirty) {
+    let active = true;
+    fetchAdminCms<CmsContent>()
+      .then((fullCms) => {
+        if (!active) return;
+        setDraft(structuredClone(fullCms));
+        draftRef.current = fullCms;
+        setAdminCmsLoaded(true);
+      })
+      .catch(() => {
+        if (active) setAdminCmsLoaded(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!dirty && !adminCmsLoaded) {
       setDraft(structuredClone(cms));
     }
-  }, [cms, dirty]);
+  }, [cms, dirty, adminCmsLoaded]);
 
   const mutateDraft = (updater: (prev: CmsContent) => CmsContent) => {
     setDraft((prev) => updater(prev));
@@ -274,6 +293,10 @@ export function AdminCmsPanel() {
   };
 
   const handleSave = async () => {
+    if (!adminCmsLoaded) {
+      setErrorMsg('Admin settings are still loading. Please wait a moment and try again so your banking details are preserved.');
+      return;
+    }
     setSaving(true);
     setErrorMsg(null);
     setStatusMsg(null);

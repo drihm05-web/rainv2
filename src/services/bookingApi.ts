@@ -346,6 +346,15 @@ export async function fetchAuditLogs(
   return readJson(res);
 }
 
+export async function fetchAdminCms<T>(): Promise<T> {
+  const res = await fetch('/api/admin/cms', {
+    method: 'GET',
+    credentials: 'same-origin',
+    cache: 'no-store',
+  });
+  return readJson<T>(res);
+}
+
 export async function saveAdminCms<T>(cms: T): Promise<T> {
   const res = await fetch('/api/admin/cms', {
     method: 'PUT',

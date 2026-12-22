@@ -63,8 +63,7 @@ export const BUSINESS_CONFIG = {
     'Emotional storytelling through ink',
   ],
   platforms: [
-    { name: 'Instagram', handle: '@rainsmilesink', url: 'https://www.instagram.com/p/DgLlpmbjtT4/' },
-    { name: 'TikTok', handle: '@rainsmilesink', url: 'https://www.tiktok.com/' },
+    { name: 'Instagram', handle: '@rainsmilesink', url: 'https://www.instagram.com/rainsmilesink/' },
     { name: 'YouTube', handle: '@smilesforgedinpain', url: 'https://www.youtube.com/@smilesforgedinpain' },
   ],
   bookingPolicy: {
@@ -80,12 +79,14 @@ export const BUSINESS_CONFIG = {
     maxFileSizeBytes: 5 * 1024 * 1024, // 5 MB
     maxFileSizeLabel: '5 MB',
   },
+  // Kept blank in client bundles; real EFT details are stored in Admin CMS
+  // and returned only by authenticated booking endpoints after quote acceptance.
   eftDetails: {
-    bankName: 'First National Bank (FNB)',
-    accountHolder: 'RainSmiles Ink (Pty) Ltd',
-    accountNumber: '62940211849',
-    branchCode: '250655',
-    accountType: 'Business Cheque Account',
+    bankName: '',
+    accountHolder: '',
+    accountNumber: '',
+    branchCode: '',
+    accountType: '',
   },
   hours: [
     { day: 'Monday', hours: 'By Appointment' },
@@ -278,6 +279,48 @@ export const BUSINESS_CONFIG = {
       question: 'How long does a fine-line or blackwork tattoo take to heal?',
       answer:
         'Surface skin generally closes and stops flaking within 2 to 3 weeks, while deeper dermal settling continues over 4 to 8 weeks. Following our day-by-day aftercare instructions closely helps keep fine lines crisp and even.',
+    },
+    {
+      category: 'Pricing & Sizing',
+      question: 'How much does a custom tattoo cost at RainSmiles Ink?',
+      answer:
+        'Every piece is quoted individually based on approximate size (in cm), placement, linework intricacy, shading density, and expected studio time. Smaller minimalist fine-line pieces typically start around R800, medium custom pieces generally sit between R1,500 and R3,000, and larger ornamental or multi-session projects are quoted after reviewing your references.',
+    },
+    {
+      category: 'Pricing & Sizing',
+      question: 'Do you do cover-ups or rework older tattoos?',
+      answer:
+        'Yes, cover-ups and rework projects are considered on a case-by-case basis. Please submit clear, well-lit photos of the existing tattoo taken straight on so we can assess ink density, fading, and whether a dark ornamental or botanical redesign will cover cleanly without looking heavy.',
+    },
+    {
+      category: 'Pain & Preparation',
+      question: 'How painful is a fine-line tattoo and can I use numbing cream?',
+      answer:
+        'Pain varies by person and body area. Outer arms, forearms, and calves are usually mild to moderate, while ribs, sternum, feet, hands, and spine tend to feel sharper. If you plan to use a topical numbing cream, please let us know in advance before applying anything — some creams change skin texture or cause premature redness, so we advise on safe options during consultation.',
+    },
+    {
+      category: 'Pain & Preparation',
+      question: 'What should I do to prepare before my appointment?',
+      answer:
+        'Get a full night of sleep, drink plenty of water, and eat a balanced meal within two hours of your session. Avoid alcohol and blood-thinning medication (unless prescribed) for 24 hours before tattooing, wear comfortable dark clothing that gives easy access to the placement area, and bring valid government photo ID.',
+    },
+    {
+      category: 'Aftercare & Healing',
+      question: 'Which aftercare products work best in South Africa?',
+      answer:
+        'Wash gently with a fragrance-free liquid antibacterial soap (such as plain Cetaphil or fragrance-free Dove Sensitive) and lukewarm water. Once peeling starts, apply a very thin layer of lightweight fragrance-free lotion (such as Bepanthen Tattoo Ointment in tiny amounts, Eucerin Aquaphor thinly, or plain fragrance-free cream) twice daily. Avoid heavy petroleum jelly layers that trap moisture and suffocate fine lines.',
+    },
+    {
+      category: 'Aftercare & Healing',
+      question: 'Do you offer touch-ups after a tattoo heals?',
+      answer:
+        'Small touch-ups for natural pigment settling are evaluated once your tattoo has fully settled after 6 to 8 weeks. Fine-line tattoos on high-friction areas (hands, fingers, feet, or inner lips) fade faster and may require periodic maintenance, which is discussed honestly during your booking consultation.',
+    },
+    {
+      category: 'Studio & Safety',
+      question: 'What if I have sensitive skin, eczema, or ink allergies?',
+      answer:
+        'Please disclose any skin sensitivities, keloid scarring history, eczema near the placement area, diabetes, pregnancy, or known allergies on your Health & Consent Disclosure Form before your session. We can discuss black-ink sensitivity and schedule a small test spot when appropriate.',
     },
     {
       category: 'Policies',

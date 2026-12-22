@@ -1,4 +1,4 @@
-import { useEffect, useState, type ChangeEvent, type FormEvent } from 'react';
+import { useEffect, useRef, useState, type ChangeEvent, type FormEvent } from 'react';
 import {
   Calendar,
   Check,
@@ -57,6 +57,7 @@ export function BookingModal({ open, onClose }: BookingModalProps) {
   const { cms } = useCms();
   const { client, loading: authLoading, register, login } = useClientAuth();
   const { showToast } = useToast();
+  const dialogRef = useRef<HTMLDivElement | null>(null);
 
   const [mode, setMode] = useState<'request' | 'track'>('request');
   const [authMode, setAuthMode] = useState<'register' | 'login' | 'forgot'>('register');
@@ -143,11 +144,22 @@ export function BookingModal({ open, onClose }: BookingModalProps) {
 
   useEffect(() => {
     if (!open) return;
+    const focusTimer = window.setTimeout(() => {
+      const container = dialogRef.current;
+      if (!container) return;
+      const firstInput = container.querySelector<HTMLElement>(
+        'input:not([type="hidden"]):not([disabled]), select:not([disabled]), textarea:not([disabled])'
+      );
+      (firstInput || container).focus({ preventScroll: true });
+    }, 30);
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') onClose();
     };
     window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
+    return () => {
+      window.clearTimeout(focusTimer);
+      window.removeEventListener('keydown', onKey);
+    };
   }, [open, onClose]);
 
   if (!open) return null;
@@ -284,11 +296,13 @@ export function BookingModal({ open, onClose }: BookingModalProps) {
 
   return (
     <div
+      ref={dialogRef}
+      tabIndex={-1}
       role="dialog"
       aria-modal="false"
       aria-label="Request Tattoo Quote & Booking"
       data-native-cursor="true"
-      className="animate-sheet-up fixed inset-x-0 bottom-0 z-50 flex max-h-[88svh] w-full flex-col overflow-hidden rounded-t-lg border border-[#D4A857]/45 bg-[#0B1F3D] pb-[env(safe-area-inset-bottom,0px)] text-[#F6EFE0] shadow-[0_24px_60px_rgba(0,0,0,0.75)] sm:inset-x-auto sm:bottom-6 sm:right-6 sm:max-h-[86svh] sm:w-[calc(100vw-2rem)] sm:max-w-[420px] sm:rounded-sm sm:bg-[#0B1F3D]/98 sm:pb-0 md:backdrop-blur-md"
+      className="animate-sheet-up fixed inset-x-0 bottom-0 z-50 flex max-h-[88svh] w-full flex-col overflow-hidden rounded-t-lg border border-[#D4A857]/45 bg-[#0B1F3D] pb-[env(safe-area-inset-bottom,0px)] text-[#F6EFE0] shadow-[0_24px_60px_rgba(0,0,0,0.75)] outline-none sm:inset-x-auto sm:bottom-6 sm:right-6 sm:max-h-[86svh] sm:w-[calc(100vw-2rem)] sm:max-w-[420px] sm:rounded-sm sm:bg-[#0B1F3D]/98 sm:pb-0 md:backdrop-blur-md"
     >
       {/* Header */}
       <div className="flex items-center justify-between border-b border-[#D4A857]/25 px-5 py-2.5">
@@ -456,6 +470,7 @@ export function BookingModal({ open, onClose }: BookingModalProps) {
                       id="bk-fname"
                       type="text"
                       required
+                      autoComplete="given-name"
                       value={firstName}
                       onChange={(e) => setFirstName(e.target.value)}
                       className="mt-1 w-full rounded-sm border border-[#D4A857]/30 bg-[#06142B] px-2.5 py-1.5 text-xs text-[#F6EFE0]"
@@ -469,6 +484,7 @@ export function BookingModal({ open, onClose }: BookingModalProps) {
                       id="bk-lname"
                       type="text"
                       required
+                      autoComplete="family-name"
                       value={lastName}
                       onChange={(e) => setLastName(e.target.value)}
                       className="mt-1 w-full rounded-sm border border-[#D4A857]/30 bg-[#06142B] px-2.5 py-1.5 text-xs text-[#F6EFE0]"
@@ -484,6 +500,7 @@ export function BookingModal({ open, onClose }: BookingModalProps) {
                       id="bk-auth-phone"
                       type="tel"
                       required
+                      autoComplete="tel"
                       value={phone}
                       onChange={(e) => setPhone(e.target.value)}
                       placeholder="+27…"
@@ -515,6 +532,7 @@ export function BookingModal({ open, onClose }: BookingModalProps) {
                 id="bk-auth-email"
                 type="email"
                 required
+                autoComplete="email"
                 value={authEmail}
                 onChange={(e) => setAuthEmail(e.target.value)}
                 className="mt-1 w-full rounded-sm border border-[#D4A857]/30 bg-[#06142B] px-2.5 py-1.5 text-xs text-[#F6EFE0]"
@@ -547,6 +565,7 @@ export function BookingModal({ open, onClose }: BookingModalProps) {
                   type="password"
                   required
                   minLength={authMode === 'register' ? 8 : 1}
+                  autoComplete={authMode === 'login' ? 'current-password' : 'new-password'}
                   value={password}
                   onChange={(e) => setPassword(e.target.value)}
                   className="mt-1 w-full rounded-sm border border-[#D4A857]/30 bg-[#06142B] px-2.5 py-1.5 text-xs text-[#F6EFE0]"

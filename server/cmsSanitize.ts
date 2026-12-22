@@ -301,3 +301,24 @@ export function sanitizeCmsContent(input: unknown): CmsContent {
 export function normalizeLoadedCms(stored: unknown): CmsContent {
   return sanitizeCmsContent(stored);
 }
+
+/**
+ * Strips private banking details and internal admin email from public /api/cms
+ * responses and SSR-embedded __rsi_cms_data__ snapshots.
+ * Banking details are returned exclusively by authenticated booking endpoints
+ * after a client accepts their quotation.
+ */
+export function redactPublicCms(cms: CmsContent): CmsContent {
+  return {
+    ...cms,
+    studioSettings: {
+      ...cms.studioSettings,
+      bankName: '',
+      accountHolder: '',
+      accountNumber: '',
+      branchCode: '',
+      accountType: '',
+      adminNotificationEmail: '',
+    },
+  };
+}

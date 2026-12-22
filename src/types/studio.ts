@@ -134,6 +134,14 @@ export interface AdminBookingDetail extends AdminBookingView {
   auditLogs: AuditLogEntry[];
 }
 
+export interface BookingEftDetails {
+  bankName: string;
+  accountHolder: string;
+  accountNumber: string;
+  branchCode: string;
+  accountType?: string;
+}
+
 /** Public client booking lookup payload (excludes internal notes/admin email). */
 export interface ClientBookingStatusView {
   reference: string;
@@ -160,6 +168,7 @@ export interface ClientBookingStatusView {
   finalBalanceStatus?: 'unpaid' | 'pending_verification' | 'paid';
   hasFinalBalanceReceipt?: boolean;
   finalReceiptOriginalName?: string | null;
+  eftDetails?: BookingEftDetails;
   createdAt: string;
   updatedAt: string;
 }

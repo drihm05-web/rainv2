@@ -1,0 +1,26 @@
+{
+  "name": "RainSmiles Ink",
+  "short_name": "RainSmiles",
+  "description": "Custom tattoo studio in Riversands, Midrand, Johannesburg — Smiles Forged in Pain.",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#06142B",
+  "theme_color": "#06142B",
+  "icons": [
+    {
+      "src": "/assets/rainsmiles-logo-88.png",
+      "sizes": "88x88",
+      "type": "image/png"
+    },
+    {
+      "src": "/apple-touch-icon.png",
+      "sizes": "180x180",
+      "type": "image/png"
+    },
+    {
+      "src": "/assets/rainsmiles-flower-icon.png",
+      "sizes": "544x393",
+      "type": "image/png"
+    }
+  ]
+}

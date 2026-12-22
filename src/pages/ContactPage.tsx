@@ -1,3 +1,4 @@
+import { useState } from 'react';
 import {
   ArrowRight,
   Calendar,
@@ -22,6 +23,7 @@ interface ContactPageProps {
 
 export function ContactPage({ onOpenBooking, mapsUrl, phoneNumber }: ContactPageProps) {
   const { cms } = useCms();
+  const [mapLoaded, setMapLoaded] = useState(false);
   const targetMapUrl = mapsUrl || BUSINESS_CONFIG.address.googleMapsSearchUrl;
   const embedMapUrl =
     'https://maps.google.com/maps?q=22+Century+Boulevard,+Riversands,+Midrand,+2191,+South+Africa&t=&z=14&ie=UTF8&iwloc=&output=embed';
@@ -61,15 +63,15 @@ export function ContactPage({ onOpenBooking, mapsUrl, phoneNumber }: ContactPage
             Studio Details &amp; Direct Contacts
           </h2>
 
-          <dl className="space-y-5 text-sm">
-            <div className="flex items-start gap-3">
+          <ul className="space-y-5 text-sm">
+            <li className="flex items-start gap-3">
               <MapPin className="mt-0.5 h-5 w-5 shrink-0 text-[#D4A857]" aria-hidden="true" />
               <div>
-                <dt className="text-xs font-semibold uppercase tracking-[0.12em] text-[#EED084]">
+                <h3 className="text-xs font-semibold uppercase tracking-[0.12em] text-[#EED084]">
                   Studio Address
-                </dt>
-                <dd className="mt-1 text-[#F6EFE0]">{BUSINESS_CONFIG.address.full}</dd>
-                <dd className="mt-1">
+                </h3>
+                <p className="mt-1 text-[#F6EFE0]">{BUSINESS_CONFIG.address.full}</p>
+                <p className="mt-1">
                   <a
                     href={targetMapUrl}
                     target="_blank"
@@ -79,17 +81,17 @@ export function ContactPage({ onOpenBooking, mapsUrl, phoneNumber }: ContactPage
                     Open in Google Maps
                     <ExternalLink className="h-3.5 w-3.5" aria-hidden="true" />
                   </a>
-                </dd>
+                </p>
               </div>
-            </div>
+            </li>
 
-            <div className="flex items-start gap-3 border-t border-[#D4A857]/15 pt-5">
+            <li className="flex items-start gap-3 border-t border-[#D4A857]/15 pt-5">
               <Mail className="mt-0.5 h-5 w-5 shrink-0 text-[#D4A857]" aria-hidden="true" />
               <div>
-                <dt className="text-xs font-semibold uppercase tracking-[0.12em] text-[#EED084]">
+                <h3 className="text-xs font-semibold uppercase tracking-[0.12em] text-[#EED084]">
                   Official Email
-                </dt>
-                <dd className="mt-1 space-y-1 text-[#F6EFE0]">
+                </h3>
+                <div className="mt-1 space-y-1 text-[#F6EFE0]">
                   <p>
                     Bookings &amp; Quotes:{' '}
                     <a
@@ -108,21 +110,23 @@ export function ContactPage({ onOpenBooking, mapsUrl, phoneNumber }: ContactPage
                       {BUSINESS_CONFIG.contact.privacyEmail}
                     </a>
                   </p>
-                </dd>
+                </div>
               </div>
-            </div>
+            </li>
 
-            <div className="flex items-start gap-3 border-t border-[#D4A857]/15 pt-5">
+            <li className="flex items-start gap-3 border-t border-[#D4A857]/15 pt-5">
               <Phone className="mt-0.5 h-5 w-5 shrink-0 text-[#D4A857]" aria-hidden="true" />
               <div>
-                <dt className="text-xs font-semibold uppercase tracking-[0.12em] text-[#EED084]">
+                <h3 className="text-xs font-semibold uppercase tracking-[0.12em] text-[#EED084]">
                   Phone &amp; WhatsApp
-                </dt>
-                <dd className="mt-1 space-y-2 text-[#F6EFE0]">
+                </h3>
+                <div className="mt-1 space-y-2 text-[#F6EFE0]">
                   {formattedPhone ? (
                     <p className="font-mono text-sm">{formattedPhone}</p>
                   ) : (
-                    <p className="text-sm text-[#C7B897]">{BUSINESS_CONFIG.contact.phoneDisplay}</p>
+                    <p className="text-sm text-[#C7B897]">
+                      Direct WhatsApp details are shared upon quote submission or email enquiry.
+                    </p>
                   )}
                   {waHref ? (
                     <a
@@ -140,10 +144,10 @@ export function ContactPage({ onOpenBooking, mapsUrl, phoneNumber }: ContactPage
                       session coordination.
                     </p>
                   )}
-                </dd>
+                </div>
               </div>
-            </div>
-          </dl>
+            </li>
+          </ul>
         </section>
 
         {/* Opening Hours */}
@@ -250,7 +254,23 @@ export function ContactPage({ onOpenBooking, mapsUrl, phoneNumber }: ContactPage
         </div>
       </section>
 
-      {/* Google Map Embed */}
+      {/* Location, Parking & Quote Turnaround */}
+      <section aria-labelledby="visiting-studio-heading" className="mt-10 border border-[#D4A857]/20 bg-[#0B1F3D]/55 p-6 sm:p-8">
+        <h2 id="visiting-studio-heading" className="font-display text-xl font-semibold text-[#EED084]">
+          Visiting Riversands, Midrand &amp; Quote Turnaround
+        </h2>
+        <p className="mt-3 max-w-3xl text-sm leading-relaxed text-[#C7B897]">
+          Our private studio sits along Century Boulevard in the Riversands / Fourways corridor of
+          Midrand, conveniently reached from William Nicol Drive (R511) and easily accessible from
+          Sandton, Bryanston, Waterfall, and Centurion. Safe on-site parking is available for
+          confirmed appointments — exact gate and arrival notes are sent once your deposit is
+          verified. Because every design is quoted custom around size, detail, and placement,
+          most quote enquiries and EFT proof-of-payment verifications are answered within 2–12
+          business hours during studio days (Tuesday to Saturday).
+        </p>
+      </section>
+
+      {/* Click-to-Load Google Map Embed (reserves fixed aspect ratio to eliminate CLS) */}
       <section aria-labelledby="map-heading" className="mt-10 overflow-hidden border border-[#D4A857]/25 bg-[#0B1F3D]/60">
         <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#D4A857]/15 px-5 py-3 text-xs">
           <h2 id="map-heading" className="inline-flex items-center gap-2 font-semibold text-[#F6EFE0]">
@@ -261,20 +281,53 @@ export function ContactPage({ onOpenBooking, mapsUrl, phoneNumber }: ContactPage
             href={targetMapUrl}
             target="_blank"
             rel="noopener noreferrer"
+            aria-label="Open RainSmiles Ink location in Google Maps"
             className="inline-flex items-center gap-1.5 font-semibold text-[#EED084] hover:text-[#F6EFE0]"
           >
             Open in Google Maps
             <ExternalLink className="h-3.5 w-3.5" aria-hidden="true" />
           </a>
         </div>
-        <div className="relative h-72 w-full bg-[#06142B]">
-          <iframe
-            title="RainSmiles Ink Midrand Studio Map"
-            src={embedMapUrl}
-            loading="lazy"
-            referrerPolicy="no-referrer-when-downgrade"
-            className="h-full w-full border-0 opacity-90 grayscale-[20%] contrast-[1.05]"
-          />
+        <div className="relative aspect-[16/9] min-h-[288px] w-full bg-[#06142B]">
+          {mapLoaded ? (
+            <iframe
+              title="RainSmiles Ink Midrand Studio Map"
+              src={embedMapUrl}
+              loading="lazy"
+              referrerPolicy="no-referrer-when-downgrade"
+              className="absolute inset-0 h-full w-full border-0 opacity-90 grayscale-[20%] contrast-[1.05]"
+            />
+          ) : (
+            <div className="absolute inset-0 flex flex-col items-center justify-center gap-3 px-6 text-center">
+              <MapPin className="h-8 w-8 text-[#D4A857]" aria-hidden="true" />
+              <div className="max-w-md space-y-1">
+                <p className="font-display text-base font-semibold text-[#F6EFE0]">
+                  {BUSINESS_CONFIG.address.full}
+                </p>
+                <p className="text-xs text-[#C7B897]">
+                  Tap below to load the interactive Google Map (loads external Google content only on request).
+                </p>
+              </div>
+              <div className="flex flex-wrap items-center justify-center gap-3 pt-1">
+                <button
+                  type="button"
+                  onClick={() => setMapLoaded(true)}
+                  className="inline-flex min-h-[42px] items-center justify-center rounded-sm bg-[#D4A857] px-5 py-2 text-xs font-semibold tracking-[0.08em] text-[#06142B] transition-colors hover:bg-[#EED084]"
+                >
+                  Load Interactive Map
+                </button>
+                <a
+                  href={targetMapUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex min-h-[42px] items-center gap-1.5 rounded-sm border border-[#D4A857]/45 px-4 py-2 text-xs font-medium text-[#EED084] transition-colors hover:border-[#EED084]"
+                >
+                  Open in Google Maps
+                  <ExternalLink className="h-3.5 w-3.5" aria-hidden="true" />
+                </a>
+              </div>
+            </div>
+          )}
         </div>
       </section>
     </article>

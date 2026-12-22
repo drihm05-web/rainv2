@@ -587,6 +587,7 @@ export function AccountPage({ onOpenBooking }: AccountPageProps) {
                     id="acc-fname"
                     type="text"
                     required
+                    autoComplete="given-name"
                     value={firstName}
                     onChange={(e) => setFirstName(e.target.value)}
                     className="mt-1 w-full rounded-sm border border-[#D4A857]/30 bg-[#06142B] px-3 py-2 text-sm text-[#F6EFE0]"
@@ -600,6 +601,7 @@ export function AccountPage({ onOpenBooking }: AccountPageProps) {
                     id="acc-lname"
                     type="text"
                     required
+                    autoComplete="family-name"
                     value={lastName}
                     onChange={(e) => setLastName(e.target.value)}
                     className="mt-1 w-full rounded-sm border border-[#D4A857]/30 bg-[#06142B] px-3 py-2 text-sm text-[#F6EFE0]"
@@ -615,6 +617,7 @@ export function AccountPage({ onOpenBooking }: AccountPageProps) {
                     id="acc-phone"
                     type="tel"
                     required
+                    autoComplete="tel"
                     value={phone}
                     onChange={(e) => setPhone(e.target.value)}
                     placeholder="+27…"
@@ -647,6 +650,7 @@ export function AccountPage({ onOpenBooking }: AccountPageProps) {
                 id="acc-email"
                 type="email"
                 required
+                autoComplete="email"
                 value={email}
                 onChange={(e) => setEmail(e.target.value)}
                 className="mt-1 w-full rounded-sm border border-[#D4A857]/30 bg-[#06142B] px-3 py-2 text-sm text-[#F6EFE0]"
@@ -1005,10 +1009,10 @@ export function AccountPage({ onOpenBooking }: AccountPageProps) {
                         <span className="font-mono">{b.reference}</span>
                       </p>
                       <div className="grid gap-1.5 border border-[#D4A857]/25 bg-[#06142B] p-3 text-[#C7B897] sm:grid-cols-2">
-                        <span>Bank: <strong className="text-[#F6EFE0]">{cms.studioSettings.bankName}</strong></span>
-                        <span>Holder: <strong className="text-[#F6EFE0]">{cms.studioSettings.accountHolder}</strong></span>
-                        <span>Account: <strong className="font-mono text-[#F6EFE0]">{cms.studioSettings.accountNumber}</strong></span>
-                        <span>Branch: <strong className="font-mono text-[#F6EFE0]">{cms.studioSettings.branchCode}</strong></span>
+                        <span>Bank: <strong className="text-[#F6EFE0]">{b.eftDetails?.bankName || 'Provided on acceptance'}</strong></span>
+                        <span>Holder: <strong className="text-[#F6EFE0]">{b.eftDetails?.accountHolder || 'RainSmiles Ink (Pty) Ltd'}</strong></span>
+                        <span>Account: <strong className="font-mono text-[#F6EFE0]">{b.eftDetails?.accountNumber || 'Contact studio'}</strong></span>
+                        <span>Branch: <strong className="font-mono text-[#F6EFE0]">{b.eftDetails?.branchCode || '—'}</strong></span>
                       </div>
                       <label className="flex cursor-pointer items-center justify-center gap-2 rounded-sm border border-dashed border-[#D4A857]/55 bg-[#06142B]/70 px-4 py-3 text-xs text-[#EED084] hover:border-[#EED084]">
                         <Upload className="h-4 w-4" aria-hidden="true" />
@@ -1038,9 +1042,9 @@ export function AccountPage({ onOpenBooking }: AccountPageProps) {
                         <strong className="font-mono text-[#EED084]">{b.reference}</strong>. You may pay cash in person or upload your final EFT proof below.
                       </p>
                       <div className="grid gap-1.5 border border-[#D4A857]/25 bg-[#06142B] p-3 text-[#C7B897] sm:grid-cols-2">
-                        <span>Bank: <strong className="text-[#F6EFE0]">{cms.studioSettings.bankName}</strong></span>
-                        <span>Holder: <strong className="text-[#F6EFE0]">{cms.studioSettings.accountHolder}</strong></span>
-                        <span>Account: <strong className="font-mono text-[#F6EFE0]">{cms.studioSettings.accountNumber}</strong></span>
+                        <span>Bank: <strong className="text-[#F6EFE0]">{b.eftDetails?.bankName || 'Provided on acceptance'}</strong></span>
+                        <span>Holder: <strong className="text-[#F6EFE0]">{b.eftDetails?.accountHolder || 'RainSmiles Ink (Pty) Ltd'}</strong></span>
+                        <span>Account: <strong className="font-mono text-[#F6EFE0]">{b.eftDetails?.accountNumber || 'Contact studio'}</strong></span>
                         <span>Reference: <strong className="font-mono text-[#EED084]">{b.reference}</strong></span>
                       </div>
                       {b.hasFinalBalanceReceipt ? (

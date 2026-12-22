@@ -12,7 +12,7 @@ import type {
 } from '../src/types/studio.ts';
 import { DEFAULT_CMS_CONTENT } from '../src/config/defaultCms.ts';
 import type { CmsContent } from '../src/types/cms.ts';
-import { sanitizeCmsContent } from '../server/cmsSanitize.ts';
+import { redactPublicCms, sanitizeCmsContent } from '../server/cmsSanitize.ts';
 import { dispatchStudioNotification } from '../server/notifications.ts';
 import {
   buildLlmsFullTxt,
@@ -1635,7 +1635,28 @@ function mapSupabaseBooking(row: Record<string, unknown>): AdminBookingView {
   };
 }
 
-function toEdgeClientStatus(b: AdminBookingView) {
+const EFT_UNLOCKED_STATUSES = new Set<BookingStatus>([
+  'accepted',
+  'deposit_pending_verification',
+  'pending_verification',
+  'confirmed',
+  'completed',
+]);
+
+function toEdgeClientStatus(b: AdminBookingView, edgeCms?: CmsContent) {
+  const showEft = Boolean(edgeCms && EFT_UNLOCKED_STATUSES.has(b.status));
+  const settings = edgeCms?.studioSettings;
+  const eftDetails =
+    showEft && settings && (settings.accountNumber || settings.bankName)
+      ? {
+          bankName: settings.bankName,
+          accountHolder: settings.accountHolder,
+          accountNumber: settings.accountNumber,
+          branchCode: settings.branchCode,
+          accountType: settings.accountType,
+        }
+      : undefined;
+
   return {
     reference: b.reference,
     status: b.status,
@@ -1658,6 +1679,7 @@ function toEdgeClientStatus(b: AdminBookingView) {
     completedAt: b.completedAt,
     finalBalancePaidAt: b.finalBalancePaidAt,
     finalBalanceMethod: b.finalBalanceMethod,
+    ...(eftDetails ? { eftDetails } : {}),
     createdAt: b.createdAt,
     updatedAt: b.updatedAt,
   };
@@ -2335,7 +2357,7 @@ async function handleApiInner(
     });
   }
 
-  // --- Public: Live CMS Content (no-store so admin edits & deletions take effect immediately) ---
+  // --- Public: Live CMS Content (redacted — strips private banking & admin email) ---
   if (pathname === '/api/cms' && request.method === 'GET') {
     const cmsMeta = await fetchEdgeCmsWithMeta(env, ctx);
     if (!cmsMeta.isLive) {
@@ -2345,18 +2367,20 @@ async function handleApiInner(
         { 'Cache-Control': 'no-store' }
       );
     }
-    const leanCms = externalizeCmsMedia(cmsMeta.cms);
+    const leanCms = redactPublicCms(externalizeCmsMedia(cmsMeta.cms));
     return jsonResponse(leanCms, 200, {
-      'Cache-Control': 'no-store',
+      'Cache-Control': 'public, max-age=60, s-maxage=300, stale-while-revalidate=600',
     });
   }
 
-  // --- Public: Google Profile Proxy (uncached at Cloudflare edge per /api/ policy) ---
+  // --- Public: Google Profile Proxy (cached at edge when not forcing refresh) ---
   if (pathname === '/api/google-profile' && request.method === 'GET') {
     const force = url.searchParams.get('refresh') === '1';
     const profileMeta = await fetchEdgeGoogleProfileWithMeta(env, force, ctx);
     return jsonResponse(profileMeta.data, 200, {
-      'Cache-Control': 'no-store, no-cache, must-revalidate',
+      'Cache-Control': force
+        ? 'no-store, no-cache, must-revalidate'
+        : 'public, max-age=300, s-maxage=14400, stale-while-revalidate=86400',
     });
   }
 
@@ -2772,9 +2796,12 @@ async function handleApiInner(
     if (!allowed) {
       return jsonResponse({ error: 'No matching booking was found for that reference and email.' }, 404, privateHeaders);
     }
-    const metaMap = await readBookingMetaMap(env, mapped.reference);
+    const [metaMap, edgeCms] = await Promise.all([
+      readBookingMetaMap(env, mapped.reference),
+      fetchEdgeCms(env),
+    ]);
     return jsonResponse(
-      toEdgeClientStatus(applyBookingMeta(mapped, metaMap.get(mapped.reference.toLowerCase()))),
+      toEdgeClientStatus(applyBookingMeta(mapped, metaMap.get(mapped.reference.toLowerCase())), edgeCms),
       200,
       privateHeaders
     );
@@ -2840,13 +2867,17 @@ async function handleApiInner(
       clientDeclinedReason: action === 'decline' ? String(body.reason || '') : null,
     };
     await writeBookingMeta(env, mapped.id, mapped.reference, metaPatch);
-    const metaMap = await readBookingMetaMap(env, mapped.reference);
+    const [metaMap, edgeCms] = await Promise.all([
+      readBookingMetaMap(env, mapped.reference),
+      fetchEdgeCms(env),
+    ]);
     return jsonResponse(
       toEdgeClientStatus(
         applyBookingMeta(
           { ...mapped, status: nextStatus },
           { ...(metaMap.get(mapped.reference.toLowerCase()) || {}), ...metaPatch }
-        )
+        ),
+        edgeCms
       ),
       200,
       privateHeaders
@@ -3000,7 +3031,7 @@ async function handleApiInner(
         finalBalance: `R${mapped.finalBalanceZar}.00 (due on completion via Cash or EFT)`,
       },
     });
-    return jsonResponse(toEdgeClientStatus(mapped));
+    return jsonResponse(toEdgeClientStatus(mapped, edgeCms));
   }
 
   // --- Client Accounts & Portal ---
@@ -3234,7 +3265,7 @@ async function handleApiInner(
 
     let bookings: ReturnType<typeof toEdgeClientStatus>[] = [];
     if (hasSupabaseService(env)) {
-      const [res, metaMap] = await Promise.all([
+      const [res, metaMap, edgeCms] = await Promise.all([
         fetch(
           sbUrl(
             env,
@@ -3245,12 +3276,16 @@ async function handleApiInner(
           { headers: supabaseHeaders(env) }
         ).catch(() => null),
         readBookingMetaMap(env),
+        fetchEdgeCms(env),
       ]);
       if (res && res.ok) {
         const rows = (await res.json()) as Array<Record<string, unknown>>;
         bookings = rows.map((r) => {
           const mapped = mapSupabaseBooking(r);
-          return toEdgeClientStatus(applyBookingMeta(mapped, metaMap.get(mapped.reference.toLowerCase())));
+          return toEdgeClientStatus(
+            applyBookingMeta(mapped, metaMap.get(mapped.reference.toLowerCase())),
+            edgeCms
+          );
         });
       }
     }
@@ -3350,7 +3385,7 @@ async function handleApiInner(
       signedFileLabel: `Final Balance POP: ${stored.originalName}`,
     });
     return jsonResponse({
-      ...toEdgeClientStatus(merged),
+      ...toEdgeClientStatus(merged, edgeCms),
       finalBalanceStatus: 'pending_verification',
       hasFinalBalanceReceipt: true,
       finalReceiptOriginalName: stored.originalName,
@@ -3980,6 +4015,21 @@ Return ONLY the raw JSON object.`,
         );
       }
       return jsonResponse({ ok: true, channel: result.channel, recipient: targetEmail });
+    }
+
+    // Admin CMS read (returns full unredacted settings including banking details & admin email)
+    if (pathname === '/api/admin/cms' && request.method === 'GET') {
+      const cmsMeta = await fetchEdgeCmsWithMeta(env, ctx);
+      if (!cmsMeta.isLive) {
+        return jsonResponse(
+          { error: 'Unable to load live CMS content right now. Please try again.' },
+          503,
+          { 'Cache-Control': 'private, no-store' }
+        );
+      }
+      return jsonResponse(externalizeCmsMedia(cmsMeta.cms), 200, {
+        'Cache-Control': 'private, no-store',
+      });
     }
 
     // Admin CMS update (rehydrates /api/media/* refs so existing stored data: URIs are never overwritten)

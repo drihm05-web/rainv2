@@ -75,31 +75,18 @@ export function CmsProvider({ children }: { children: ReactNode }) {
   const [hasInitialSsrCms] = useState<boolean>(() => readInjectedCms() !== null);
 
   useEffect(() => {
-    let cancelIdle: (() => void) | null = null;
-    let timer: ReturnType<typeof setTimeout> | null = null;
-
-    const runRevalidate = () => {
-      fetchLatestCms().then((ok) => {
-        if (!ok && !hasInitialSsrCms) {
-          timer = setTimeout(() => {
-            void fetchLatestCms();
-          }, 1500);
-        }
-      });
-    };
-
-    if (typeof window !== 'undefined' && 'requestIdleCallback' in window) {
-      const handle = (window as unknown as { requestIdleCallback: (cb: () => void, opts: { timeout: number }) => number })
-        .requestIdleCallback(runRevalidate, { timeout: hasInitialSsrCms ? 2500 : 800 });
-      cancelIdle = () => {
-        (window as unknown as { cancelIdleCallback: (id: number) => void }).cancelIdleCallback(handle);
-      };
-    } else {
-      timer = setTimeout(runRevalidate, hasInitialSsrCms ? 1200 : 300);
+    if (hasInitialSsrCms) {
+      return;
     }
-
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    fetchLatestCms().then((ok) => {
+      if (!ok) {
+        timer = setTimeout(() => {
+          void fetchLatestCms();
+        }, 1500);
+      }
+    });
     return () => {
-      if (cancelIdle) cancelIdle();
       if (timer !== null) clearTimeout(timer);
     };
   }, [hasInitialSsrCms, fetchLatestCms]);

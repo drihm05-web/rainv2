@@ -144,7 +144,18 @@ export function PrivacyPolicyPage() {
             If {BUSINESS_CONFIG.legalName} activates Google AdSense in the future after formal
             approval, third-party vendors (including Google) may then use cookies to serve ads
             based on prior visits to this site or other websites, subject to your consent choices.
-            Ads and advertising cookies will never be placed inside private booking tracking,
+            Google’s use of advertising cookies enables it and its partners to serve ads to users
+            based on their visit to this site and/or other sites on the Internet. To understand how
+            Google collects and uses information from partner sites, read{' '}
+            <a
+              href="https://www.google.com/policies/privacy/partners/"
+              target="_blank"
+              rel="noopener noreferrer"
+              className="text-[#EED084] underline underline-offset-4"
+            >
+              How Google uses data when you use our partners’ sites or apps
+            </a>
+            . Ads and advertising cookies will never be placed inside private booking tracking,
             client account, or admin pages. Once activated, you will be able to opt out of
             personalized ads via{' '}
             <a

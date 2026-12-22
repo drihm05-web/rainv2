@@ -107,6 +107,9 @@ export function HomePage({ profile, profileLoading, onOpenBooking }: HomePagePro
 
             <h1 className="animate-brush-reveal font-display text-3xl font-bold tracking-[0.06em] text-[#EED084] drop-shadow-[0_2px_18px_rgba(6,20,43,0.85)] sm:text-5xl lg:text-[3.5rem] lg:leading-[1.08]">
               <span className="gold-text-gradient">{BUSINESS_CONFIG.brandName.toUpperCase()}</span>
+              <span className="mt-2 block font-sans text-xs font-medium tracking-[0.16em] text-[#F6EFE0]/90 sm:text-sm">
+                Custom Tattoo Studio in Midrand
+              </span>
             </h1>
 
             <div className="mt-3 flex items-center gap-3">
@@ -189,6 +192,88 @@ export function HomePage({ profile, profileLoading, onOpenBooking }: HomePagePro
             <AdSlot placement="home" slotName="home-mid-editorial" format="horizontal" />
           </Suspense>
         )}
+
+        {/* Story-Driven Approach & Studio Process (editorial depth for visitors & SEO) */}
+        <section className="mt-14 border-t border-[#D4A857]/20 pt-12">
+          <div className="grid gap-10 lg:grid-cols-12">
+            <div className="lg:col-span-5">
+              <p className="text-xs font-medium tracking-[0.18em] text-[#D4A857]">
+                OUR APPROACH
+              </p>
+              <h2 className="mt-2 font-display text-2xl font-semibold text-[#F6EFE0] sm:text-3xl">
+                What Is a Story-Driven Tattoo?
+              </h2>
+              <p className="mt-4 text-sm leading-relaxed text-[#C7B897]">
+                At RainSmiles Ink in Riversands, Midrand, every commission begins with meaning rather
+                than a flash sheet. A story-driven tattoo translates a memory, milestone, tribute, or
+                personal season into custom artwork balanced around your body’s natural flow.
+                Whether you lean toward delicate fine-line botanicals, black-and-grey realism,
+                structured mandala geometry, or bold ornamental blackwork, we draw each piece from
+                scratch so it belongs solely to you and ages gracefully beneath Johannesburg’s sun.
+              </p>
+              <p className="mt-3 text-sm leading-relaxed text-[#C7B897]">
+                Every appointment runs privately — one client in the chair at a time — inside a calm,
+                single-use station certified in Bloodborne Pathogens handling and First Aid. Sealed
+                needle cartridges are opened directly in front of you, medical-grade surface barriers
+                are replaced between every session, and written aftercare guidance accompanies you
+                home so healing stays predictable and calm.
+              </p>
+            </div>
+            <div className="lg:col-span-7">
+              <p className="text-xs font-medium tracking-[0.18em] text-[#D4A857]">
+                HOW IT WORKS
+              </p>
+              <h2 className="mt-2 font-display text-2xl font-semibold text-[#F6EFE0]">
+                From Idea to Healed Ink in Four Steps
+              </h2>
+              <ol className="mt-5 grid gap-5 sm:grid-cols-2">
+                <li className="border border-[#D4A857]/20 bg-[#0B1F3D]/60 p-5">
+                  <p className="font-mono text-xs text-[#D4A857]">01 · CONSULTATION</p>
+                  <h3 className="mt-1.5 font-display text-base font-semibold text-[#F6EFE0]">
+                    Share Your Story &amp; Reference
+                  </h3>
+                  <p className="mt-2 text-xs leading-relaxed text-[#C7B897]">
+                    Send placement, approximate size in centimetres, style direction, and any
+                    inspiration images through our booking drawer. No payment is requested upfront.
+                  </p>
+                </li>
+                <li className="border border-[#D4A857]/20 bg-[#0B1F3D]/60 p-5">
+                  <p className="font-mono text-xs text-[#D4A857]">02 · CUSTOM DESIGN &amp; QUOTE</p>
+                  <h3 className="mt-1.5 font-display text-base font-semibold text-[#F6EFE0]">
+                    Review Quotation &amp; Reserve
+                  </h3>
+                  <p className="mt-2 text-xs leading-relaxed text-[#C7B897]">
+                    We assess session hours and send a tailored quote under your{' '}
+                    <span className="font-mono text-[#EED084]">Tattoo-XXXXXX</span> reference. Accept
+                    to unlock EFT banking details and secure your slot with a{' '}
+                    {cms.studioSettings.depositPercent}% deposit.
+                  </p>
+                </li>
+                <li className="border border-[#D4A857]/20 bg-[#0B1F3D]/60 p-5">
+                  <p className="font-mono text-xs text-[#D4A857]">03 · PRIVATE SESSION</p>
+                  <h3 className="mt-1.5 font-display text-base font-semibold text-[#F6EFE0]">
+                    Stencil Placement &amp; Tattooing
+                  </h3>
+                  <p className="mt-2 text-xs leading-relaxed text-[#C7B897]">
+                    Arrive rested with valid 18+ photo ID. We fine-tune stencil sizing and symmetry
+                    together before opening fresh single-use cartridges and beginning your session.
+                  </p>
+                </li>
+                <li className="border border-[#D4A857]/20 bg-[#0B1F3D]/60 p-5">
+                  <p className="font-mono text-xs text-[#D4A857]">04 · HEALING &amp; FOLLOW-UP</p>
+                  <h3 className="mt-1.5 font-display text-base font-semibold text-[#F6EFE0]">
+                    30-Day Aftercare Support
+                  </h3>
+                  <p className="mt-2 text-xs leading-relaxed text-[#C7B897]">
+                    Leave wrapped in protective film with a full day-by-day care manual. Check in as
+                    your tattoo settles over 30 days and book a touch-up review if fine lines ever
+                    need sharpening.
+                  </p>
+                </li>
+              </ol>
+            </div>
+          </div>
+        </section>
 
         {/* Aftercare / Hygiene / Brand Story / EFT Deposit Teasers */}
         <section className="mt-12 grid grid-cols-1 gap-6 md:grid-cols-4">

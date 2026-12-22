@@ -69,7 +69,7 @@ export function SiteFooter({ mapsUrl }: { mapsUrl?: string }) {
             </h3>
             <ul className="mt-4 space-y-2.5 text-sm">
               <li><Link to="/styles" className="hover:text-[#F6EFE0]">Styles &amp; Portfolio</Link></li>
-              <li><Link to="/about" className="hover:text-[#F6EFE0]">About RainSmiles</Link></li>
+              <li><Link to="/about" className="hover:text-[#F6EFE0]">About RainSmiles Ink</Link></li>
               <li><Link to="/contact" className="hover:text-[#F6EFE0]">Contact &amp; Location</Link></li>
               <li><Link to="/track" className="hover:text-[#F6EFE0]">Track Quote / Booking</Link></li>
               <li><Link to="/account" className="hover:text-[#F6EFE0]">Client Account</Link></li>

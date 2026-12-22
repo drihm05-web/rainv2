@@ -20,6 +20,7 @@ export function PortfolioShowcase({ onBookStyle }: { onBookStyle?: () => void })
   const [activeCategory, setActiveCategory] = useState<string>('All');
   const [selected, setSelected] = useState<PortfolioEntry | null>(null);
   const [imgErrors, setImgErrors] = useState<Record<string, boolean>>({});
+  const [showAll, setShowAll] = useState(false);
 
   useEffect(() => {
     if (!selected) return;
@@ -41,10 +42,16 @@ export function PortfolioShowcase({ onBookStyle }: { onBookStyle?: () => void })
     category: item.category?.trim() || 'Main',
   }));
 
-  const visibleItems =
+  const INITIAL_VISIBLE = 6;
+  const filteredItems =
     activeCategory === 'All'
       ? items
       : items.filter((i) => i.category === activeCategory);
+  const visibleItems =
+    showAll || activeCategory !== 'All'
+      ? filteredItems
+      : filteredItems.slice(0, INITIAL_VISIBLE);
+  const hasMore = activeCategory === 'All' && filteredItems.length > INITIAL_VISIBLE;
 
   const usedCategories = Array.from(new Set(items.map((i) => i.category)));
   const filterTabs = categories.filter((c) => usedCategories.includes(c));
@@ -114,6 +121,20 @@ export function PortfolioShowcase({ onBookStyle }: { onBookStyle?: () => void })
               </button>
             </article>
           ))}
+        </div>
+      )}
+
+      {hasMore && (
+        <div className="mt-8 flex justify-center">
+          <button
+            type="button"
+            onClick={() => setShowAll((prev) => !prev)}
+            className="inline-flex min-h-[44px] items-center justify-center rounded-sm border border-[#D4A857]/55 bg-[#0B1F3D]/80 px-6 py-2.5 text-xs font-semibold uppercase tracking-[0.12em] text-[#EED084] transition-colors hover:border-[#EED084] hover:bg-[#D4A857]/15"
+          >
+            {showAll
+              ? 'Show Fewer Pieces'
+              : `Show All ${filteredItems.length} Portfolio Pieces`}
+          </button>
         </div>
       )}
 

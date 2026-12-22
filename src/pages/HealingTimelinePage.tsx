@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useRef, useState } from 'react';
 import { ArrowDown, ArrowRight, Pause, Play, Volume2, VolumeX } from 'lucide-react';
 import { Link } from '../lib/router.tsx';
 import { AdSlot } from '../components/AdSlot.tsx';
@@ -7,8 +7,8 @@ interface HealingTimelinePageProps {
   onOpenBooking?: () => void;
 }
 
-const HERO_VIDEO_SRC =
-  '/assets/aistudio/RainSmiles_Ink_Storm_Sunflower_Logo_Intro_Slower_2f8a7bb8.mp4';
+const HERO_VIDEO_SRC = '/assets/healing-storm-intro.mp4';
+const HERO_POSTER_SRC = '/assets/healing-storm-poster.jpg';
 
 const PHASES = [
   {
@@ -47,33 +47,22 @@ const PHASES = [
 
 export function HealingTimelinePage({ onOpenBooking }: HealingTimelinePageProps) {
   const videoRef = useRef<HTMLVideoElement | null>(null);
-  const [isPlaying, setIsPlaying] = useState(true);
+  const [videoActivated, setVideoActivated] = useState(false);
+  const [isPlaying, setIsPlaying] = useState(false);
   const [isMuted, setIsMuted] = useState(true);
-
-  useEffect(() => {
-    const video = videoRef.current;
-    if (!video) return;
-
-    const prefersReducedMotion =
-      typeof window !== 'undefined' &&
-      window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-
-    if (prefersReducedMotion) {
-      video.pause();
-      setIsPlaying(false);
-      return;
-    }
-
-    const playPromise = video.play();
-    if (playPromise && typeof playPromise.catch === 'function') {
-      playPromise.catch(() => {
-        setIsPlaying(false);
-      });
-    }
-  }, []);
 
   const togglePlay = () => {
     const video = videoRef.current;
+    if (!videoActivated) {
+      setVideoActivated(true);
+      requestAnimationFrame(() => {
+        videoRef.current?.play().then(
+          () => setIsPlaying(true),
+          () => setIsPlaying(false)
+        );
+      });
+      return;
+    }
     if (!video) return;
     if (video.paused) {
       video.play().then(
@@ -102,26 +91,49 @@ export function HealingTimelinePage({ onOpenBooking }: HealingTimelinePageProps)
     <div className="bg-[#0b1224]">
       {/* Full-bleed Hero Background Video */}
       <section
-        aria-label="RainSmiles Ink hero video"
+        aria-label="RainSmiles Ink hero visual"
         className="relative min-h-[100svh] w-full overflow-hidden bg-[#06142B]"
       >
-        <video
-          ref={videoRef}
-          src={HERO_VIDEO_SRC}
-          autoPlay
-          muted={isMuted}
-          loop
-          playsInline
-          preload="metadata"
-          aria-hidden="true"
-          className="absolute inset-0 h-full w-full object-cover object-center"
-        />
+        {videoActivated ? (
+          <video
+            ref={videoRef}
+            src={HERO_VIDEO_SRC}
+            poster={HERO_POSTER_SRC}
+            muted={isMuted}
+            loop
+            playsInline
+            preload="none"
+            aria-hidden="true"
+            className="absolute inset-0 h-full w-full object-cover object-center"
+          />
+        ) : (
+          <img
+            src={HERO_POSTER_SRC}
+            alt="RainSmiles Ink storm sunflower visual backdrop"
+            width={720}
+            height={1280}
+            loading="eager"
+            decoding="async"
+            className="absolute inset-0 h-full w-full object-cover object-center"
+          />
+        )}
 
         {/* Subtle edge vignette for header legibility and seamless blend into guide */}
         <div
           aria-hidden="true"
           className="pointer-events-none absolute inset-0 bg-gradient-to-b from-[#06142B]/55 via-transparent to-[#0b1224]/80"
         />
+
+        {!videoActivated && (
+          <button
+            type="button"
+            onClick={togglePlay}
+            className="absolute left-1/2 top-1/2 inline-flex min-h-[48px] -translate-x-1/2 -translate-y-1/2 items-center gap-2.5 rounded-sm border border-[#e8cf8e]/65 bg-[#06142B]/75 px-5 py-3 font-display text-xs font-semibold uppercase tracking-[0.14em] text-[#f5efe2] shadow-xl backdrop-blur-md transition-colors hover:border-[#e8cf8e] hover:bg-[#06142B]/90"
+          >
+            <Play className="h-4 w-4 text-[#e8cf8e]" aria-hidden="true" />
+            Play Intro Video (1.6 MB)
+          </button>
+        )}
 
         {/* Minimal unobstructed corner controls */}
         <div className="pointer-events-none absolute inset-x-0 bottom-0 flex items-end justify-between gap-4 px-4 pb-6 sm:px-6 sm:pb-8 lg:px-10">

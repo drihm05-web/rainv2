@@ -451,19 +451,19 @@ export function TrackBookingPage() {
                 <dl className="space-y-1.5 border-t border-[#D4A857]/15 pt-2.5 text-[#C7B897]">
                   <div className="flex justify-between gap-4">
                     <dt>Bank</dt>
-                    <dd className="text-[#F6EFE0]">{cms.studioSettings.bankName}</dd>
+                    <dd className="text-[#F6EFE0]">{booking.eftDetails?.bankName || 'Provided on acceptance'}</dd>
                   </div>
                   <div className="flex justify-between gap-4">
                     <dt>Account Holder</dt>
-                    <dd className="text-[#F6EFE0]">{cms.studioSettings.accountHolder}</dd>
+                    <dd className="text-[#F6EFE0]">{booking.eftDetails?.accountHolder || 'RainSmiles Ink (Pty) Ltd'}</dd>
                   </div>
                   <div className="flex justify-between gap-4">
                     <dt>Account Number</dt>
-                    <dd className="font-mono text-[#F6EFE0]">{cms.studioSettings.accountNumber}</dd>
+                    <dd className="font-mono text-[#F6EFE0]">{booking.eftDetails?.accountNumber || 'Contact studio'}</dd>
                   </div>
                   <div className="flex justify-between gap-4">
                     <dt>Branch Code</dt>
-                    <dd className="font-mono text-[#F6EFE0]">{cms.studioSettings.branchCode}</dd>
+                    <dd className="font-mono text-[#F6EFE0]">{booking.eftDetails?.branchCode || '—'}</dd>
                   </div>
                   <div className="flex items-center justify-between gap-4 pt-1">
                     <dt className="text-[#EED084]">Mandatory EFT Reference</dt>
@@ -551,8 +551,8 @@ export function TrackBookingPage() {
                 Remaining balance due at your session: <strong className="font-mono text-[#F6EFE0]">R{booking.finalBalanceZar.toLocaleString('en-ZA')}.00</strong>. You may pay cash in person or EFT using the same reference <strong className="font-mono text-[#EED084]">{booking.reference}</strong>.
               </p>
               <div className="grid gap-1.5 border border-[#D4A857]/25 bg-[#06142B] p-3 text-[#C7B897] sm:grid-cols-2">
-                <span>Bank: <strong className="text-[#F6EFE0]">{cms.studioSettings.bankName}</strong></span>
-                <span>Account: <strong className="font-mono text-[#F6EFE0]">{cms.studioSettings.accountNumber}</strong></span>
+                <span>Bank: <strong className="text-[#F6EFE0]">{booking.eftDetails?.bankName || 'Provided via quote'}</strong></span>
+                <span>Account: <strong className="font-mono text-[#F6EFE0]">{booking.eftDetails?.accountNumber || 'Contact studio'}</strong></span>
               </div>
               {booking.hasFinalBalanceReceipt ? (
                 <p className="text-[#F59E0B]">
