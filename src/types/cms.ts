@@ -63,6 +63,7 @@ export interface StudioSettings {
   consentFormUrl: string;
   consentFormName: string;
   googleCalendarClientId: string;
+  googleSiteVerification?: string;
 }
 
 export interface StudioScheduling {

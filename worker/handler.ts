@@ -12,7 +12,7 @@ import type {
 } from '../src/types/studio.ts';
 import { DEFAULT_CMS_CONTENT } from '../src/config/defaultCms.ts';
 import type { CmsContent } from '../src/types/cms.ts';
-import { redactPublicCms, sanitizeCmsContent } from '../server/cmsSanitize.ts';
+import { sanitizeCmsContent } from '../server/cmsSanitize.ts';
 import { dispatchStudioNotification } from '../server/notifications.ts';
 import {
   buildLlmsFullTxt,
@@ -37,75 +37,16 @@ const HEALED_KV_KEY = '__healed_submissions_v1';
 
 const EDGE_CMS_CACHE_URL = 'https://rainsmilesink.co.za/__edge_cache/cms_v2';
 const EDGE_PROFILE_CACHE_URL = 'https://rainsmilesink.co.za/__edge_cache/profile_v2';
-const EDGE_SSR_HTML_CACHE_PREFIX = 'https://rainsmilesink.co.za/__edge_ssr_html_v2';
+const EDGE_SSR_HTML_CACHE_PREFIX = 'https://rainsmilesink.co.za/__edge_ssr_html_v3';
 const PUBLIC_SSR_CACHE_ROUTES = new Set([
   '/',
-  '/styles',
   '/about',
-  '/contact',
   '/aftercare',
   '/healing-timeline',
   '/faq',
   '/privacy-policy',
   '/terms',
 ]);
-
-const BOOKING_REF_REGEX = /^Tattoo-\d{6}$/i;
-const edgeTrackLookupHits = new Map<string, number[]>();
-
-function isEdgePrivateRoute(pathname: string): boolean {
-  return (
-    pathname === '/track' ||
-    pathname.startsWith('/track/') ||
-    pathname === '/account' ||
-    pathname.startsWith('/account/') ||
-    pathname === '/admin' ||
-    pathname.startsWith('/admin/')
-  );
-}
-
-function checkEdgeTrackRateLimit(request: Request): boolean {
-  const ip =
-    request.headers.get('cf-connecting-ip') ||
-    request.headers.get('x-forwarded-for')?.split(',')[0]?.trim() ||
-    'unknown';
-  const now = Date.now();
-  const windowMs = 60_000;
-  const recent = (edgeTrackLookupHits.get(ip) || []).filter((ts) => now - ts < windowMs);
-  if (recent.length >= 15) {
-    edgeTrackLookupHits.set(ip, recent);
-    return false;
-  }
-  recent.push(now);
-  edgeTrackLookupHits.set(ip, recent);
-  return true;
-}
-
-async function isAuthorizedForEdgeBooking(
-  request: Request,
-  env: CloudflareEnv,
-  booking: AdminBookingView,
-  suppliedEmail?: string | null
-): Promise<boolean> {
-  const adminSession = await getAdminSession(request, env);
-  if (adminSession) return true;
-
-  const cookies = parseCookies(request.headers.get('cookie'));
-  const clientSession = await verifyClientSessionToken(env, cookies[CLIENT_SESSION_COOKIE_NAME]);
-  if (
-    clientSession &&
-    ((booking.clientId && booking.clientId === clientSession.clientId) ||
-      booking.clientEmail.toLowerCase() === clientSession.email.toLowerCase())
-  ) {
-    return true;
-  }
-
-  const candidate = (suppliedEmail || '').trim().toLowerCase();
-  if (candidate && booking.clientEmail) {
-    return timingSafeEqualStr(candidate, booking.clientEmail.trim().toLowerCase());
-  }
-  return false;
-}
 
 let memCmsCache: { data: CmsContent; expiresAt: number } | null = null;
 let memProfileCache: { data: GoogleBusinessProfileData; expiresAt: number } | null = null;
@@ -149,14 +90,11 @@ function writeEdgeCacheJson(
   if (ctx?.waitUntil) ctx.waitUntil(p);
 }
 
-async function purgeEdgePublicHtmlCaches(
-  ctx?: CfExecutionContext,
-  includeCmsCacheUrl = true
-): Promise<void> {
+async function purgeEdgePublicHtmlCaches(ctx?: CfExecutionContext): Promise<void> {
   const cache = getEdgeCacheStorage();
   if (!cache) return;
   const ops = [
-    ...(includeCmsCacheUrl ? [cache.delete(EDGE_CMS_CACHE_URL).catch(() => {})] : []),
+    cache.delete(EDGE_CMS_CACHE_URL).catch(() => {}),
     ...Array.from(PUBLIC_SSR_CACHE_ROUTES).map((route) =>
       cache.delete(`${EDGE_SSR_HTML_CACHE_PREFIX}${route}`).catch(() => {})
     ),
@@ -560,60 +498,27 @@ function isAtLeast18Edge(dob: string): boolean {
   return age >= BUSINESS_CONFIG.bookingPolicy.minimumAge && age <= 120;
 }
 
-function cleanEnvSecret(raw?: string): string {
-  const trimmed = (raw || '').trim();
-  if (
-    (trimmed.startsWith('"') && trimmed.endsWith('"')) ||
-    (trimmed.startsWith("'") && trimmed.endsWith("'"))
-  ) {
-    return trimmed.slice(1, -1).trim();
-  }
-  return trimmed;
-}
-
 function getSupabaseUrl(env: CloudflareEnv): string {
-  return cleanEnvSecret(env.SUPABASE_URL || env.VITE_SUPABASE_URL).replace(/\/+$/, '');
+  return (env.SUPABASE_URL || env.VITE_SUPABASE_URL || '').trim().replace(/\/+$/, '');
 }
 
 function getSupabaseSecretKey(env: CloudflareEnv): string {
-  return cleanEnvSecret(
+  return (
     env.SUPABASE_SECRET_KEY ||
-      env.SUPABASE_SERVICE_ROLE_KEY ||
-      env.SUPABASE_SERVICE_KEY
-  );
+    env.SUPABASE_SERVICE_ROLE_KEY ||
+    env.SUPABASE_SERVICE_KEY ||
+    ''
+  ).trim();
 }
 
 function getSupabasePublishableKey(env: CloudflareEnv): string {
-  return cleanEnvSecret(
+  return (
     env.SUPABASE_PUBLISHABLE_KEY ||
-      env.SUPABASE_ANON_KEY ||
-      env.VITE_SUPABASE_PUBLISHABLE_KEY ||
-      env.VITE_SUPABASE_ANON_KEY
-  );
-}
-
-function diagnoseSupabaseKeyIssue(env: CloudflareEnv): string | null {
-  const key = getSupabaseSecretKey(env);
-  if (!key) return null;
-  if (key.startsWith('sb_publishable_')) {
-    return 'SUPABASE_SECRET_KEY is set to a Supabase Publishable key (sb_publishable_...). Replace it in Cloudflare Pages -> Settings -> Variables and Secrets with your Supabase Secret key (sb_secret_... or service_role JWT).';
-  }
-  if (key.startsWith('sbp_')) {
-    return 'SUPABASE_SECRET_KEY is set to a Supabase personal access token (sbp_...) instead of the project Secret/service_role API key.';
-  }
-  if (key.split('.').length === 3) {
-    try {
-      const payload = JSON.parse(DECODER.decode(base64UrlToBytes(key.split('.')[1]!))) as {
-        role?: string;
-      };
-      if (payload.role === 'anon' || payload.role === 'authenticated') {
-        return `SUPABASE_SECRET_KEY is a "${payload.role}" JWT instead of a "service_role" / "sb_secret_..." key, so Row-Level Security blocks database writes.`;
-      }
-    } catch {
-      // ignore non-standard JWT payload
-    }
-  }
-  return null;
+    env.SUPABASE_ANON_KEY ||
+    env.VITE_SUPABASE_PUBLISHABLE_KEY ||
+    env.VITE_SUPABASE_ANON_KEY ||
+    ''
+  ).trim();
 }
 
 function hasSupabaseService(env: CloudflareEnv): boolean {
@@ -643,18 +548,6 @@ function supabaseHeaders(env: CloudflareEnv, extra: Record<string, string> = {})
   return headers;
 }
 
-function storageAuthHeaders(env: CloudflareEnv, extra: Record<string, string> = {}): Record<string, string> {
-  const key = getSupabaseSecretKey(env) || getSupabasePublishableKey(env);
-  const headers: Record<string, string> = {
-    apikey: key,
-    ...extra,
-  };
-  if (key && !key.startsWith('sb_')) {
-    headers.Authorization = `Bearer ${key}`;
-  }
-  return headers;
-}
-
 function sbUrl(env: CloudflareEnv, pathAndQuery: string): string {
   return `${getSupabaseUrl(env)}${pathAndQuery}`;
 }
@@ -669,16 +562,11 @@ async function parseSupabaseError(res: Response, fallback: string): Promise<stri
       error_description?: string;
       hint?: string;
       details?: string;
-      code?: string;
     };
     const msg = parsed.message || parsed.error_description || parsed.error || raw;
-    const suffixParts = [
-      parsed.code ? `code ${parsed.code}` : '',
-      parsed.hint ? parsed.hint : '',
-    ].filter(Boolean);
-    return `${msg}${suffixParts.length ? ` (${suffixParts.join(' · ')})` : ''}`.slice(0, 300);
+    return `${msg}${parsed.hint ? ` (${parsed.hint})` : ''}`.slice(0, 260);
   } catch {
-    return `${raw.slice(0, 260)} (HTTP ${res.status})`;
+    return raw.slice(0, 260);
   }
 }
 
@@ -1117,28 +1005,20 @@ type BookingMetaOverlay = Partial<
 
 async function readBookingMetaMap(
   env: CloudflareEnv,
-  bookingReference?: string | string[]
+  bookingReference?: string
 ): Promise<Map<string, BookingMetaOverlay>> {
   const map = new Map<string, BookingMetaOverlay>();
   if (!hasSupabaseService(env)) return map;
   try {
-    let filter = '';
-    if (typeof bookingReference === 'string' && bookingReference) {
-      filter = `&booking_reference=ilike.${encodeURIComponent(bookingReference)}`;
-    } else if (Array.isArray(bookingReference) && bookingReference.length > 0 && bookingReference.length <= 25) {
-      const cleaned = Array.from(new Set(bookingReference.filter(Boolean)));
-      if (cleaned.length > 0) {
-        const listExpr = cleaned.map((r) => `"${r.replace(/"/g, '')}"`).join(',');
-        filter = `&booking_reference=in.(${encodeURIComponent(listExpr)})`;
-      }
-    }
-    const res = await fetchWithTimeout(
+    const filter = bookingReference
+      ? `&booking_reference=ilike.${encodeURIComponent(bookingReference)}`
+      : '';
+    const res = await fetch(
       sbUrl(
         env,
         `/rest/v1/audit_logs?select=booking_reference,details&actor=eq.__sys_bk_meta__&action=eq.sys_bk_meta${filter}&order=created_at.asc&limit=500`
       ),
-      { headers: supabaseHeaders(env) },
-      6500
+      { headers: supabaseHeaders(env) }
     );
     if (!res.ok) return map;
     const rows = (await res.json()) as Array<{ booking_reference?: string; details?: string }>;
@@ -1264,7 +1144,7 @@ async function fetchEdgeCmsWithMeta(
         ? fetchWithTimeout(
             sbUrl(env, '/rest/v1/studio_cms?select=content,updated_at&id=eq.main&limit=1'),
             { headers: supabaseHeaders(env) },
-            12000
+            9000
           ).catch(() => null)
         : Promise.resolve(null),
       fetchWithTimeout(
@@ -1370,93 +1250,36 @@ async function fetchEdgeCms(env: CloudflareEnv, ctx?: CfExecutionContext): Promi
   return cms;
 }
 
-async function persistEdgeCmsDetailed(
+async function persistEdgeCms(
   env: CloudflareEnv,
   updated: CmsContent,
   notifEmailOnly?: string,
   ctx?: CfExecutionContext
-): Promise<{ ok: boolean; error?: string }> {
-  const keyIssue = diagnoseSupabaseKeyIssue(env);
-  if (keyIssue && hasSupabaseService(env)) {
-    return { ok: false, error: keyIssue };
+): Promise<boolean> {
+  memCmsCache = { data: updated, expiresAt: Date.now() + 60_000 };
+  await purgeEdgePublicHtmlCaches(ctx);
+  writeEdgeCacheJson(EDGE_CMS_CACHE_URL, updated, 600, ctx);
+
+  let persisted = false;
+  if (env.PROFILE_CACHE) {
+    await env.PROFILE_CACHE.put(CMS_CACHE_KEY, JSON.stringify(updated), {
+      expirationTtl: 86400,
+    }).catch(() => {});
+    persisted = true;
   }
-
-  let kvSaved = false;
-  let dbSaved = false;
-  let dbError: string | undefined;
-
-  const kvPutPromise = env.PROFILE_CACHE
-    ? env.PROFILE_CACHE.put(CMS_CACHE_KEY, JSON.stringify(updated), {
-        expirationTtl: 86400,
-      })
-        .then(() => {
-          kvSaved = true;
-        })
-        .catch(() => {})
-    : Promise.resolve();
-
-  const supabasePromise = (async () => {
-    if (!hasSupabaseService(env)) {
-      dbSaved = true;
-      return;
-    }
-
-    const bodyJson = JSON.stringify({
-      id: 'main',
-      content: updated,
-      updated_at: updated.updatedAt,
-    });
-
-    let cmsRes = await fetchWithTimeout(
-      sbUrl(env, '/rest/v1/studio_cms?on_conflict=id'),
-      {
-        method: 'POST',
-        headers: supabaseHeaders(env, { Prefer: 'resolution=merge-duplicates,return=minimal' }),
-        body: bodyJson,
-      },
-      14000
-    ).catch((err) => {
-      dbError = err instanceof Error ? err.message : 'Network error saving studio_cms.';
-      return null;
-    });
-
-    // If upsert failed (e.g., on_conflict mismatch or transient conflict), try direct PATCH on id=main
-    if (cmsRes && !cmsRes.ok) {
-      const firstErr = await parseSupabaseError(cmsRes, 'studio_cms upsert failed');
-      const patchRes = await fetchWithTimeout(
-        sbUrl(env, '/rest/v1/studio_cms?id=eq.main'),
-        {
-          method: 'PATCH',
-          headers: supabaseHeaders(env, { Prefer: 'return=representation' }),
-          body: JSON.stringify({
-            content: updated,
-            updated_at: updated.updatedAt,
-          }),
-        },
-        14000
-      ).catch(() => null);
-      if (patchRes && patchRes.ok) {
-        const patchedRows = (await patchRes.json().catch(() => [])) as unknown[];
-        if (patchedRows.length > 0) {
-          cmsRes = patchRes;
-        } else {
-          dbError = firstErr;
-        }
-      } else if (patchRes) {
-        dbError = await parseSupabaseError(patchRes, firstErr);
-      } else {
-        dbError = firstErr;
-      }
-    }
-
+  if (hasSupabaseService(env)) {
+    const cmsRes = await fetch(sbUrl(env, '/rest/v1/studio_cms?on_conflict=id'), {
+      method: 'POST',
+      headers: supabaseHeaders(env, { Prefer: 'resolution=merge-duplicates,return=minimal' }),
+      body: JSON.stringify({
+        id: 'main',
+        content: updated,
+        updated_at: updated.updatedAt,
+      }),
+    }).catch(() => null);
     if (cmsRes && cmsRes.ok) {
-      dbSaved = true;
-      return;
-    }
-
-    // Fallback to audit_logs ONLY for small payloads (< 1.5 MB) or notification email override
-    const canLogFallback = notifEmailOnly !== undefined || bodyJson.length <= 1_500_000;
-    if (canLogFallback) {
+      persisted = true;
+    } else {
       const logPayload =
         notifEmailOnly !== undefined
           ? {
@@ -1473,48 +1296,17 @@ async function persistEdgeCmsDetailed(
               action: 'sys_cms_snapshot',
               details: JSON.stringify(updated),
             };
-      const logRes = await fetchWithTimeout(
-        sbUrl(env, '/rest/v1/audit_logs'),
-        {
-          method: 'POST',
-          headers: supabaseHeaders(env, { Prefer: 'return=minimal' }),
-          body: JSON.stringify(logPayload),
-        },
-        10000
-      ).catch(() => null);
+      const logRes = await fetch(sbUrl(env, '/rest/v1/audit_logs'), {
+        method: 'POST',
+        headers: supabaseHeaders(env, { Prefer: 'return=minimal' }),
+        body: JSON.stringify(logPayload),
+      }).catch(() => null);
       if (logRes && logRes.ok) {
-        dbSaved = true;
-        return;
+        persisted = true;
       }
-      if (logRes && !dbError) {
-        dbError = await parseSupabaseError(logRes, 'audit_logs fallback failed');
-      }
-    } else if (!dbError) {
-      dbError = 'CMS payload exceeded database size limit because media assets could not be saved separately.';
     }
-  })();
-
-  await Promise.all([kvPutPromise, supabasePromise]);
-
-  const ok = dbSaved || kvSaved;
-  if (ok) {
-    // Only update caches after persistence succeeds so failed saves never poison reads.
-    // Skip deleting EDGE_CMS_CACHE_URL because writeEdgeCacheJson overwrites it right below.
-    memCmsCache = { data: updated, expiresAt: Date.now() + 60_000 };
-    void purgeEdgePublicHtmlCaches(ctx, false);
-    writeEdgeCacheJson(EDGE_CMS_CACHE_URL, updated, 600, ctx);
   }
-  return ok ? { ok: true } : { ok: false, error: dbError };
-}
-
-async function persistEdgeCms(
-  env: CloudflareEnv,
-  updated: CmsContent,
-  notifEmailOnly?: string,
-  ctx?: CfExecutionContext
-): Promise<boolean> {
-  const result = await persistEdgeCmsDetailed(env, updated, notifEmailOnly, ctx);
-  return result.ok;
+  return persisted;
 }
 
 function safeCsvCell(value: string | number | null | undefined): string {
@@ -1784,28 +1576,7 @@ function mapSupabaseBooking(row: Record<string, unknown>): AdminBookingView {
   };
 }
 
-const EFT_UNLOCKED_STATUSES = new Set<BookingStatus>([
-  'accepted',
-  'deposit_pending_verification',
-  'pending_verification',
-  'confirmed',
-  'completed',
-]);
-
-function toEdgeClientStatus(b: AdminBookingView, edgeCms?: CmsContent) {
-  const showEft = Boolean(edgeCms && EFT_UNLOCKED_STATUSES.has(b.status));
-  const settings = edgeCms?.studioSettings;
-  const eftDetails =
-    showEft && settings && (settings.accountNumber || settings.bankName)
-      ? {
-          bankName: settings.bankName,
-          accountHolder: settings.accountHolder,
-          accountNumber: settings.accountNumber,
-          branchCode: settings.branchCode,
-          accountType: settings.accountType,
-        }
-      : undefined;
-
+function toEdgeClientStatus(b: AdminBookingView) {
   return {
     reference: b.reference,
     status: b.status,
@@ -1828,7 +1599,6 @@ function toEdgeClientStatus(b: AdminBookingView, edgeCms?: CmsContent) {
     completedAt: b.completedAt,
     finalBalancePaidAt: b.finalBalancePaidAt,
     finalBalanceMethod: b.finalBalanceMethod,
-    ...(eftDetails ? { eftDetails } : {}),
     createdAt: b.createdAt,
     updatedAt: b.updatedAt,
   };
@@ -1930,19 +1700,18 @@ async function createSupabaseSignedUrl(
 function isStaticAssetPath(pathname: string): boolean {
   if (
     pathname.startsWith('/assets/') ||
-    pathname.startsWith('/media/') ||
-    pathname.startsWith('/src/assets/')
+    pathname.startsWith('/src/assets/') ||
+    pathname.startsWith('/media/')
   ) {
     return true;
   }
   if (pathname === '/favicon.svg' || pathname === '/favicon.ico') return true;
-  return /\.(js|mjs|css|jpg|jpeg|png|webp|avif|svg|ico|woff|woff2|ttf|map|mp4|m4v|mov|webm|heic|heif)$/i.test(
+  return /\.(js|mjs|css|jpg|jpeg|png|webp|avif|heic|mp4|mov|webm|svg|ico|woff|woff2|ttf|map)$/i.test(
     pathname
   );
 }
 
 function applyEdgeSecurityHeaders(response: Response, request: Request): Response {
-  const pathname = new URL(request.url).pathname;
   const secHeaders = getSecurityHeaders({
     hostHeader: request.headers.get('host'),
     forwardedHostHeader: request.headers.get('x-forwarded-host') || new URL(request.url).host,
@@ -1952,15 +1721,6 @@ function applyEdgeSecurityHeaders(response: Response, request: Request): Respons
     if (!headers.has(key)) {
       headers.set(key, value);
     }
-  }
-  if (
-    (pathname.startsWith('/api/') && !pathname.startsWith('/api/media/')) ||
-    isEdgePrivateRoute(pathname)
-  ) {
-    headers.set('Cache-Control', 'private, no-store, no-cache, must-revalidate');
-  }
-  if (isEdgePrivateRoute(pathname) || pathname.startsWith('/api/bookings/')) {
-    headers.set('X-Robots-Tag', 'noindex, nofollow');
   }
   return new Response(response.body, {
     status: response.status,
@@ -2080,19 +1840,21 @@ async function handleEdgeRequestInner(
     );
   }
 
-  // /styles is now a real, dedicated indexable portfolio route served via Edge SSR below.
+  // Permanent 301 redirect for removed /styles route
+  if (pathname === '/styles' && isReadMethod) {
+    return Response.redirect(`${baseUrl}/#portfolio`, 301);
+  }
 
   // 2. API ROUTES
   if (pathname.startsWith('/api/')) {
     return handleApi(request, url, pathname, env, _ctx);
   }
 
-  // 3. Static JS/CSS/Image/Media Assets straight from Cloudflare Assets with Range support
+  // 3. Static JS/CSS/Image Assets straight from Cloudflare Assets with efficient cache lifetimes
   if (isStaticAssetPath(pathname) && env.ASSETS) {
     const assetRes = await env.ASSETS.fetch(request);
     if (!assetRes.ok) return assetRes;
     const isImmutableViteBundle = /^\/assets\/.+\.(js|mjs|css)$/i.test(pathname);
-    const isStudioMedia = pathname.startsWith('/media/');
     const headers = new Headers(assetRes.headers);
     headers.set(
       'Cache-Control',
@@ -2100,9 +1862,6 @@ async function handleEdgeRequestInner(
         ? 'public, max-age=31536000, immutable'
         : 'public, max-age=2592000, stale-while-revalidate=86400'
     );
-    if (isStudioMedia && !headers.has('Accept-Ranges')) {
-      headers.set('Accept-Ranges', 'bytes');
-    }
     return new Response(assetRes.body, {
       status: assetRes.status,
       statusText: assetRes.statusText,
@@ -2119,10 +1878,9 @@ async function handleEdgeRequestInner(
       headers: {
         'Content-Type': 'text/markdown; charset=utf-8',
         Vary: 'Accept',
-        'Cache-Control': isEdgePrivateRoute(pathname)
-          ? 'private, no-store, no-cache, must-revalidate'
+        'Cache-Control': pathname.startsWith('/admin')
+          ? 'no-store'
           : 'public, max-age=0, must-revalidate',
-        ...(isEdgePrivateRoute(pathname) ? { 'X-Robots-Tag': 'noindex, nofollow' } : {}),
       },
     });
   }
@@ -2155,27 +1913,21 @@ async function handleEdgeRequestInner(
         fetchEdgeGoogleProfileWithMeta(env, false, _ctx),
         fetchEdgeCmsWithMeta(env, _ctx),
       ]);
-      const rawHtml = injectSsrHtml(template, pathname, baseUrl, profileMeta.data, cmsMeta.cms, {
+      const html = injectSsrHtml(template, pathname, baseUrl, profileMeta.data, cmsMeta.cms, {
         embedCmsSnapshot: cmsMeta.isLive,
       });
-      // Emit a matching preload hint for Vite's hashed main stylesheet without altering SSR fallback markup
-      const html = rawHtml.replace(
-        /<link rel="stylesheet" crossorigin href="(\/assets\/[^"]+\.css)">/,
-        '<link rel="preload" as="style" crossorigin href="$1" />\n    <link rel="stylesheet" crossorigin href="$1">'
-      );
       const status = getRouteStatusCode(pathname);
       const isSafeToCacheHtml =
         canEdgeCacheHtml && status === 200 && cmsMeta.isLive && profileMeta.cacheable;
-      const htmlHeaders: Record<string, string> = {
+      const htmlHeaders = {
         'Content-Type': 'text/html; charset=utf-8',
         Vary: 'Accept',
         'Cache-Control':
-          isEdgePrivateRoute(pathname) || !cmsMeta.isLive || !profileMeta.cacheable
-            ? 'private, no-store, no-cache, must-revalidate'
+          pathname.startsWith('/admin') || !cmsMeta.isLive || !profileMeta.cacheable
+            ? 'no-store'
             : isSafeToCacheHtml
             ? 'public, max-age=0, s-maxage=300, stale-while-revalidate=3600'
             : 'public, max-age=0, must-revalidate',
-        ...(isEdgePrivateRoute(pathname) ? { 'X-Robots-Tag': 'noindex, nofollow' } : {}),
       };
       if (edgeCache && isSafeToCacheHtml) {
         const cacheCopy = new Response(html, {
@@ -2222,6 +1974,9 @@ function parseDataUri(dataUri?: string | null): { mime: string; bytes: Uint8Arra
   if (commaIdx === -1) return null;
   const meta = dataUri.slice(5, commaIdx);
   let mime = meta.split(';')[0] || 'application/octet-stream';
+  if (mime.startsWith('image/') && mime !== 'image/webp' && mime !== 'image/svg+xml') {
+    mime = 'image/webp';
+  }
   const isBase64 = meta.includes(';base64');
   const rawData = dataUri.slice(commaIdx + 1);
   if (isBase64) {
@@ -2230,492 +1985,33 @@ function parseDataUri(dataUri?: string | null): { mime: string; bytes: Uint8Arra
   return { mime, bytes: ENCODER.encode(decodeURIComponent(rawData)) };
 }
 
-function mediaVersionTag(dataUri: string): string {
-  let h = 2166136261;
-  const len = dataUri.length;
-  const step = Math.max(1, Math.floor(len / 64));
-  for (let i = 0; i < len; i += step) {
-    h ^= dataUri.charCodeAt(i);
-    h = Math.imul(h, 16777619);
-  }
-  return `${len.toString(36)}-${(h >>> 0).toString(36)}`;
-}
-
-function isAssetMediaRef(url?: string | null): boolean {
-  return typeof url === 'string' && /^\/api\/media\/asset-[a-f0-9]+/i.test(url.trim());
-}
-
-function isExternalizedMediaRef(url?: string | null): boolean {
-  if (typeof url !== 'string') return false;
-  const trimmed = url.trim();
-  if (!/^\/api\/media\/[^/?#]+/.test(trimmed)) return false;
-  // Content-addressed asset URLs are self-contained and never need rehydration from main CMS
-  return !isAssetMediaRef(trimmed);
-}
-
-function containsExternalizedMediaRef(cms: CmsContent): boolean {
-  if (isExternalizedMediaRef(cms.home?.heroBackgroundUrl)) return true;
-  if (isExternalizedMediaRef(cms.home?.heroPosterUrl)) return true;
-  if (isExternalizedMediaRef(cms.about?.heroBackgroundUrl)) return true;
-  if (isExternalizedMediaRef(cms.about?.artistImageUrl)) return true;
-  if (cms.portfolioItems.some((p) => isExternalizedMediaRef(p.imageUrl))) return true;
-  if (cms.healedGallery.some((h) => isExternalizedMediaRef(h.imageUrl))) return true;
-  return false;
-}
-
-function safeDecodeSegment(raw: string): string {
-  try {
-    return decodeURIComponent(raw);
-  } catch {
-    return raw;
-  }
-}
-
-function extractMediaKeyFromRef(url?: string | null): string | null {
-  if (!url) return null;
-  const match = url.trim().match(/^\/api\/media\/([^/?#]+)/);
-  if (!match?.[1]) return null;
-  return safeDecodeSegment(match[1]).replace(/\.[a-zA-Z0-9]+$/, '');
-}
-
-function isRealStoredMedia(url?: string | null): boolean {
-  if (!url) return false;
-  const trimmed = url.trim();
-  return trimmed.length > 0 && !isExternalizedMediaRef(trimmed);
-}
-
-function extForDataUri(dataUri: string): string {
-  if (dataUri.startsWith('data:video/webm')) return '.webm';
-  if (dataUri.startsWith('data:video/mp4')) return '.mp4';
-  if (dataUri.startsWith('data:image/png')) return '.png';
-  if (dataUri.startsWith('data:image/webp')) return '.webp';
-  if (dataUri.startsWith('data:image/svg+xml')) return '.svg';
-  if (dataUri.startsWith('data:application/pdf')) return '.pdf';
-  return '.jpg';
-}
-
-async function computeSha256ShortHex(bytes: Uint8Array): Promise<string> {
-  const digest = await crypto.subtle.digest('SHA-256', bytes.slice().buffer as ArrayBuffer);
-  return Array.from(new Uint8Array(digest))
-    .slice(0, 8)
-    .map((b) => b.toString(16).padStart(2, '0'))
-    .join('');
-}
-
-function warmEdgeMediaCache(
-  assetUrl: string,
-  mime: string,
-  bytes: Uint8Array,
-  ctx?: CfExecutionContext
-): void {
-  const cache = getEdgeCacheStorage();
-  if (!cache) return;
-  const cacheKeyUrl = `https://rainsmilesink.co.za${assetUrl}`;
-  const res = new Response(bytes.slice().buffer as ArrayBuffer, {
-    status: 200,
-    headers: {
-      'Content-Type': mime,
-      'Content-Length': String(bytes.byteLength),
-      'Cache-Control': 'public, max-age=31536000, immutable',
-    },
-  });
-  const p = cache.put(cacheKeyUrl, res).catch(() => {});
-  if (ctx?.waitUntil) ctx.waitUntil(p);
-}
-
-const STUDIO_MEDIA_BUCKET = 'studio-media';
-let studioMediaBucketEnsured = false;
-
-async function ensureStudioMediaBucket(env: CloudflareEnv): Promise<boolean> {
-  if (studioMediaBucketEnsured) return true;
-  if (!hasSupabaseService(env)) return false;
-  const res = await fetchWithTimeout(
-    sbUrl(env, '/storage/v1/bucket'),
-    {
-      method: 'POST',
-      headers: supabaseHeaders(env),
-      body: JSON.stringify({
-        id: STUDIO_MEDIA_BUCKET,
-        name: STUDIO_MEDIA_BUCKET,
-        public: false,
-      }),
-    },
-    6000
-  ).catch(() => null);
-  if (res && (res.ok || res.status === 409)) {
-    studioMediaBucketEnsured = true;
-    return true;
-  }
-  if (res) {
-    const txt = await res.text().catch(() => '');
-    if (/already exists|duplicate/i.test(txt)) {
-      studioMediaBucketEnsured = true;
-      return true;
-    }
-  }
-  return false;
-}
-
-async function uploadAssetToSupabaseStorage(
-  env: CloudflareEnv,
-  fileName: string,
-  mime: string,
-  bytes: Uint8Array,
-  allowBucketEnsure = true
-): Promise<{ ok: boolean; subrequests: number }> {
-  const objectUrl = sbUrl(
-    env,
-    `/storage/v1/object/${STUDIO_MEDIA_BUCKET}/${encodeURIComponent(fileName)}`
-  );
-  const attempt = () =>
-    fetchWithTimeout(
-      objectUrl,
-      {
-        method: 'POST',
-        headers: storageAuthHeaders(env, {
-          'Content-Type': mime,
-          'x-upsert': 'true',
-          'Cache-Control': 'public, max-age=31536000, immutable',
-        }),
-        body: bytes.slice().buffer as ArrayBuffer,
-      },
-      12000
-    ).catch(() => null);
-
-  let used = 1;
-  let res = await attempt();
-  if (res && res.ok) {
-    studioMediaBucketEnsured = true;
-    return { ok: true, subrequests: used };
-  }
-  if (allowBucketEnsure && !studioMediaBucketEnsured && res && (res.status === 400 || res.status === 404)) {
-    await ensureStudioMediaBucket(env);
-    used++;
-    res = await attempt();
-    used++;
-    if (res && res.ok) {
-      return { ok: true, subrequests: used };
-    }
-  }
-  return { ok: false, subrequests: used };
-}
-
-async function fetchAssetFromSupabaseStorage(
-  env: CloudflareEnv,
-  fileName: string
-): Promise<{ mime: string; bytes: Uint8Array } | null> {
-  if (!hasSupabaseService(env)) return null;
-  const res = await fetchWithTimeout(
-    sbUrl(env, `/storage/v1/object/${STUDIO_MEDIA_BUCKET}/${encodeURIComponent(fileName)}`),
-    { headers: storageAuthHeaders(env) },
-    9000
-  ).catch(() => null);
-  if (!res || !res.ok) return null;
-  const buf = await res.arrayBuffer().catch(() => null);
-  if (!buf || buf.byteLength === 0) return null;
-  const mime = res.headers.get('content-type') || 'application/octet-stream';
-  return { mime, bytes: new Uint8Array(buf) };
-}
-
-async function persistEdgeMediaAsset(
-  env: CloudflareEnv,
-  dataUri: string,
-  ctx?: CfExecutionContext,
-  options: {
-    warmCache?: boolean;
-    tryStorage?: boolean;
-    allowBucketEnsure?: boolean;
-  } = {}
-): Promise<{ url: string | null; storageOk: boolean; subrequests: number }> {
-  const { warmCache = true, tryStorage = true, allowBucketEnsure = true } = options;
-  if (!hasSupabaseService(env)) return { url: null, storageOk: false, subrequests: 0 };
-  if (!dataUri.startsWith('data:')) return { url: null, storageOk: false, subrequests: 0 };
-  const parsed = parseDataUri(dataUri);
-  if (!parsed || parsed.bytes.byteLength === 0) {
-    return { url: null, storageOk: false, subrequests: 0 };
-  }
-
-  const hash = await computeSha256ShortHex(parsed.bytes);
-  const ext = extForDataUri(dataUri);
-  const fileName = `asset-${hash}${ext}`;
-  const assetUrl = `/api/media/${fileName}?v=${hash}`;
-  let subrequests = 0;
-
-  // Prefer fast binary storage in Supabase Storage (no JSONB bloat or Postgres statement timeout)
-  if (tryStorage) {
-    const uploadRes = await uploadAssetToSupabaseStorage(
-      env,
-      fileName,
-      parsed.mime,
-      parsed.bytes,
-      allowBucketEnsure
-    );
-    subrequests += uploadRes.subrequests;
-    if (uploadRes.ok) {
-      if (warmCache) {
-        warmEdgeMediaCache(assetUrl, parsed.mime, parsed.bytes, ctx);
-        subrequests++;
-      }
-      return { url: assetUrl, storageOk: true, subrequests };
-    }
-  }
-
-  // Fallback to studio_cms row only for compact payloads (<= 4 MB data URI)
-  if (dataUri.length > 4 * 1024 * 1024) {
-    return { url: null, storageOk: false, subrequests };
-  }
-
-  const res = await fetchWithTimeout(
-    sbUrl(env, '/rest/v1/studio_cms?on_conflict=id'),
-    {
-      method: 'POST',
-      headers: supabaseHeaders(env, { Prefer: 'resolution=merge-duplicates,return=minimal' }),
-      body: JSON.stringify({
-        id: `media:${hash}`,
-        content: { mime: parsed.mime, dataUri },
-        updated_at: new Date().toISOString(),
-      }),
-    },
-    14000
-  ).catch(() => null);
-  subrequests++;
-
-  if (!res || !res.ok) return { url: null, storageOk: false, subrequests };
-
-  if (warmCache) {
-    warmEdgeMediaCache(assetUrl, parsed.mime, parsed.bytes, ctx);
-    subrequests++;
-  }
-  return { url: assetUrl, storageOk: false, subrequests };
-}
-
-async function migrateCmsDataUrisToAssets(
-  env: CloudflareEnv,
-  cms: CmsContent,
-  ctx?: CfExecutionContext
-): Promise<CmsContent> {
-  if (!hasSupabaseService(env)) return cms;
-
-  const rawUrls: string[] = [];
-  const collect = (val?: string | null) => {
-    if (typeof val === 'string' && val.startsWith('data:')) {
-      rawUrls.push(val);
-    }
-  };
-
-  collect(cms.home?.heroBackgroundUrl);
-  collect(cms.home?.heroPosterUrl);
-  collect(cms.about?.heroBackgroundUrl);
-  collect(cms.about?.artistImageUrl);
-  for (const item of cms.portfolioItems) collect(item.imageUrl);
-  for (const item of cms.healedGallery) collect(item.imageUrl);
-
-  if (rawUrls.length === 0) return cms;
-
-  const uniqueUris = Array.from(new Set(rawUrls));
-  const resolvedMap = new Map<string, string>();
-  // Leave ample headroom under Cloudflare Free's 50-subrequest limit
-  // (fetchEdgeCmsWithMeta <= 3, persistEdgeCms + cache purge <= 12 -> 35 remaining; cap migration at 28)
-  let subrequestBudget = 28;
-
-  if (!studioMediaBucketEnsured && subrequestBudget > 2) {
-    await ensureStudioMediaBucket(env);
-    subrequestBudget--;
-  }
-
-  // Probe the first asset sequentially so if Storage isn't usable, remaining items skip straight to DB fallback
-  const firstUri = uniqueUris[0]!;
-  const firstRes = await persistEdgeMediaAsset(env, firstUri, ctx, {
-    warmCache: false,
-    tryStorage: true,
-    allowBucketEnsure: false,
-  });
-  subrequestBudget -= firstRes.subrequests;
-  if (!firstRes.url) {
-    return cms;
-  }
-  resolvedMap.set(firstUri, firstRes.url);
-  const useStorage = firstRes.storageOk;
-
-  const BATCH_SIZE = 3;
-  for (let i = 1; i < uniqueUris.length; i += BATCH_SIZE) {
-    if (subrequestBudget <= 0) break;
-    const maxCount = Math.min(BATCH_SIZE, subrequestBudget);
-    const chunk = uniqueUris.slice(i, i + maxCount);
-    const results = await Promise.all(
-      chunk.map((uri) =>
-        persistEdgeMediaAsset(env, uri, ctx, {
-          warmCache: false,
-          tryStorage: useStorage,
-          allowBucketEnsure: false,
-        }).then((r) => ({ uri, ...r }))
-      )
-    );
-    for (const r of results) {
-      subrequestBudget -= r.subrequests;
-      if (r.url) {
-        resolvedMap.set(r.uri, r.url);
-      }
-    }
-  }
-
-  if (resolvedMap.size === 0) return cms;
-  const swap = (val?: string | null): string => {
-    if (!val) return '';
-    return resolvedMap.get(val) || val;
-  };
-
-  return {
-    ...cms,
-    home: {
-      ...cms.home,
-      heroBackgroundUrl: swap(cms.home?.heroBackgroundUrl),
-      heroPosterUrl: swap(cms.home?.heroPosterUrl),
-    },
-    about: cms.about
-      ? {
-          ...cms.about,
-          heroBackgroundUrl: swap(cms.about.heroBackgroundUrl),
-          artistImageUrl: swap(cms.about.artistImageUrl),
-        }
-      : cms.about,
-    portfolioItems: cms.portfolioItems.map((item) => ({
-      ...item,
-      imageUrl: swap(item.imageUrl),
-    })),
-    healedGallery: cms.healedGallery.map((item) => ({
-      ...item,
-      imageUrl: swap(item.imageUrl),
-    })),
-  };
-}
-
-function rehydrateCmsMedia(incoming: CmsContent, existing: CmsContent | null): CmsContent {
-  if (!existing) return incoming;
-
-  const resolveSingle = (nextUrl: string | undefined, fallbackUrl: string | undefined): string => {
-    if (!isExternalizedMediaRef(nextUrl)) return nextUrl || '';
-    const refKey = extractMediaKeyFromRef(nextUrl);
-    if (refKey === 'home-hero' && isRealStoredMedia(existing.home?.heroBackgroundUrl)) {
-      return existing.home.heroBackgroundUrl;
-    }
-    if (refKey === 'home-poster' && isRealStoredMedia(existing.home?.heroPosterUrl)) {
-      return existing.home.heroPosterUrl || '';
-    }
-    if (refKey === 'about-hero' && isRealStoredMedia(existing.about?.heroBackgroundUrl)) {
-      return existing.about.heroBackgroundUrl;
-    }
-    if (refKey === 'about-artist' && isRealStoredMedia(existing.about?.artistImageUrl)) {
-      return existing.about.artistImageUrl;
-    }
-    if (isRealStoredMedia(fallbackUrl)) {
-      return fallbackUrl!;
-    }
-    return nextUrl || '';
-  };
-
-  const resolveCollectionUrl = (
-    nextUrl: string | undefined,
-    prefix: 'portfolio-' | 'healed-',
-    itemId: string,
-    items: Array<{ id: string; imageUrl?: string }>
-  ): string => {
-    if (!isExternalizedMediaRef(nextUrl)) return nextUrl || '';
-    const refKey = extractMediaKeyFromRef(nextUrl);
-    const keyId =
-      refKey && refKey.startsWith(prefix) ? refKey.slice(prefix.length) : itemId;
-    const byKey = items.find((entry) => entry.id === keyId);
-    if (byKey && isRealStoredMedia(byKey.imageUrl)) return byKey.imageUrl!;
-    const byItemId = items.find((entry) => entry.id === itemId);
-    if (byItemId && isRealStoredMedia(byItemId.imageUrl)) return byItemId.imageUrl!;
-    const numericIdx = Number(keyId);
-    if (Number.isInteger(numericIdx) && numericIdx >= 0 && items[numericIdx]) {
-      const byIdx = items[numericIdx]!;
-      if (isRealStoredMedia(byIdx.imageUrl)) return byIdx.imageUrl!;
-    }
-    return nextUrl || '';
-  };
-
-  return {
-    ...incoming,
-    home: {
-      ...incoming.home,
-      heroBackgroundUrl: resolveSingle(
-        incoming.home?.heroBackgroundUrl,
-        existing.home?.heroBackgroundUrl
-      ),
-      heroPosterUrl: resolveSingle(
-        incoming.home?.heroPosterUrl,
-        existing.home?.heroPosterUrl
-      ),
-    },
-    about: incoming.about
-      ? {
-          ...incoming.about,
-          heroBackgroundUrl: resolveSingle(
-            incoming.about.heroBackgroundUrl,
-            existing.about?.heroBackgroundUrl
-          ),
-          artistImageUrl: resolveSingle(
-            incoming.about.artistImageUrl,
-            existing.about?.artistImageUrl
-          ),
-        }
-      : incoming.about,
-    portfolioItems: incoming.portfolioItems.map((item) => ({
-      ...item,
-      imageUrl: resolveCollectionUrl(
-        item.imageUrl,
-        'portfolio-',
-        item.id,
-        existing.portfolioItems || []
-      ),
-    })),
-    healedGallery: incoming.healedGallery.map((item) => ({
-      ...item,
-      imageUrl: resolveCollectionUrl(
-        item.imageUrl,
-        'healed-',
-        item.id,
-        existing.healedGallery || []
-      ),
-    })),
-  };
-}
-
 function externalizeCmsMedia(cms: CmsContent): CmsContent {
   const extForMime = (dataUri?: string | null) => {
-    if (!dataUri) return '.jpg';
+    if (!dataUri) return '.webp';
     if (dataUri.startsWith('data:video/webm')) return '.webm';
     if (dataUri.startsWith('data:video/mp4')) return '.mp4';
-    if (dataUri.startsWith('data:image/png')) return '.png';
-    if (dataUri.startsWith('data:image/jpeg') || dataUri.startsWith('data:image/jpg')) return '.jpg';
-    if (dataUri.startsWith('data:image/webp')) return '.webp';
-    if (dataUri.startsWith('data:image/svg+xml')) return '.svg';
-    return '.jpg';
+    return '.webp';
   };
-  const toMediaUrl = (prefix: string, dataUri: string) =>
-    `/api/media/${prefix}${extForMime(dataUri)}?v=${mediaVersionTag(dataUri)}`;
 
   return {
     ...cms,
     home: {
       ...cms.home,
       heroBackgroundUrl: cms.home?.heroBackgroundUrl?.startsWith('data:')
-        ? toMediaUrl('home-hero', cms.home.heroBackgroundUrl)
+        ? `/api/media/home-hero${extForMime(cms.home.heroBackgroundUrl)}`
         : cms.home?.heroBackgroundUrl,
       heroPosterUrl: cms.home?.heroPosterUrl?.startsWith('data:')
-        ? toMediaUrl('home-poster', cms.home.heroPosterUrl)
+        ? `/api/media/home-poster${extForMime(cms.home.heroPosterUrl)}`
         : cms.home?.heroPosterUrl,
     },
     about: cms.about
       ? {
           ...cms.about,
           heroBackgroundUrl: cms.about.heroBackgroundUrl?.startsWith('data:')
-            ? toMediaUrl('about-hero', cms.about.heroBackgroundUrl)
+            ? `/api/media/about-hero${extForMime(cms.about.heroBackgroundUrl)}`
             : cms.about.heroBackgroundUrl,
           artistImageUrl: cms.about.artistImageUrl?.startsWith('data:')
-            ? toMediaUrl('about-artist', cms.about.artistImageUrl)
+            ? `/api/media/about-artist${extForMime(cms.about.artistImageUrl)}`
             : cms.about.artistImageUrl,
         }
       : cms.about,
@@ -2723,7 +2019,7 @@ function externalizeCmsMedia(cms: CmsContent): CmsContent {
       ? cms.portfolioItems.map((item, idx) => ({
           ...item,
           imageUrl: item.imageUrl?.startsWith('data:')
-            ? toMediaUrl(`portfolio-${encodeURIComponent(item.id || String(idx))}`, item.imageUrl)
+            ? `/api/media/portfolio-${encodeURIComponent(item.id || String(idx))}${extForMime(item.imageUrl)}`
             : item.imageUrl,
         }))
       : [],
@@ -2731,7 +2027,7 @@ function externalizeCmsMedia(cms: CmsContent): CmsContent {
       ? cms.healedGallery.map((item, idx) => ({
           ...item,
           imageUrl: item.imageUrl?.startsWith('data:')
-            ? toMediaUrl(`healed-${encodeURIComponent(item.id || String(idx))}`, item.imageUrl)
+            ? `/api/media/healed-${encodeURIComponent(item.id || String(idx))}${extForMime(item.imageUrl)}`
             : item.imageUrl,
         }))
       : [],
@@ -2743,31 +2039,7 @@ async function resolveEdgeMedia(
   rawName: string,
   ctx?: CfExecutionContext
 ): Promise<{ mime: string; bytes: Uint8Array } | null> {
-  const cleanFileName = safeDecodeSegment(rawName);
-  const name = cleanFileName.replace(/\.[a-zA-Z0-9]+$/, '');
-
-  // Fast single-asset lookup: check Supabase Storage binary first, then studio_cms media:<hash> fallback
-  const assetMatch = name.match(/^asset-([a-f0-9]+)$/i);
-  if (assetMatch?.[1] && hasSupabaseService(env)) {
-    if (/^asset-[a-f0-9]+\.[a-z0-9]+$/i.test(cleanFileName)) {
-      const fromStorage = await fetchAssetFromSupabaseStorage(env, cleanFileName);
-      if (fromStorage) return fromStorage;
-    }
-    const hash = assetMatch[1].toLowerCase();
-    const res = await fetchWithTimeout(
-      sbUrl(env, `/rest/v1/studio_cms?select=content&id=eq.${encodeURIComponent(`media:${hash}`)}&limit=1`),
-      { headers: supabaseHeaders(env) },
-      8000
-    ).catch(() => null);
-    if (res && res.ok) {
-      const rows = (await res.json().catch(() => [])) as Array<{ content?: { dataUri?: string } }>;
-      const dataUri = rows[0]?.content?.dataUri;
-      if (dataUri) {
-        return parseDataUri(dataUri);
-      }
-    }
-  }
-
+  const name = decodeURIComponent(rawName).replace(/\.[a-zA-Z0-9]+$/, '');
   const { cms } = await fetchEdgeCmsWithMeta(env, ctx);
   if (!cms) return null;
 
@@ -2789,10 +2061,6 @@ async function resolveEdgeMedia(
       cms.portfolioItems.find((p) => p.id === id) ||
       cms.portfolioItems[Number(id)];
     if (item?.imageUrl) {
-      if (isAssetMediaRef(item.imageUrl)) {
-        const refMatch = item.imageUrl.match(/\/api\/media\/(asset-[a-f0-9]+)/i);
-        if (refMatch?.[1]) return resolveEdgeMedia(env, refMatch[1], ctx);
-      }
       return parseDataUri(item.imageUrl);
     }
   }
@@ -2802,10 +2070,6 @@ async function resolveEdgeMedia(
       cms.healedGallery.find((h) => h.id === id) ||
       cms.healedGallery[Number(id)];
     if (item?.imageUrl) {
-      if (isAssetMediaRef(item.imageUrl)) {
-        const refMatch = item.imageUrl.match(/\/api\/media\/(asset-[a-f0-9]+)/i);
-        if (refMatch?.[1]) return resolveEdgeMedia(env, refMatch[1], ctx);
-      }
       return parseDataUri(item.imageUrl);
     }
   }
@@ -2821,61 +2085,27 @@ async function handleApiInner(
 ): Promise<Response> {
   // --- Public: Serve Admin-Uploaded CMS Media (Images & Videos) as Fast HTTP Binaries ---
   const mediaMatch = pathname.match(/^\/api\/media\/([^/]+)$/);
-  if (mediaMatch && (request.method === 'GET' || request.method === 'HEAD')) {
+  if (mediaMatch && request.method === 'GET') {
     const mediaName = mediaMatch[1]!;
-    const versionParam = url.searchParams.get('v') || '';
-    const isVersioned = Boolean(versionParam);
-    const cacheControl = isVersioned
-      ? 'public, max-age=31536000, immutable'
-      : 'public, max-age=86400, stale-while-revalidate=604800';
-
-    const edgeCache = isVersioned ? getEdgeCacheStorage() : null;
-    const edgeCacheKey = `https://rainsmilesink.co.za${pathname}?v=${encodeURIComponent(versionParam)}`;
-    if (edgeCache) {
-      const cached = await edgeCache.match(edgeCacheKey).catch(() => null);
-      if (cached) {
-        const hitHeaders = new Headers(cached.headers);
-        hitHeaders.set('Cache-Control', cacheControl);
-        return new Response(request.method === 'HEAD' ? null : cached.body, {
-          status: 200,
-          headers: hitHeaders,
-        });
-      }
-    }
-
     const media = await resolveEdgeMedia(env, mediaName, ctx);
     if (!media) {
       return jsonResponse({ error: 'Media not found.' }, 404);
     }
     const etag = `"${mediaName}-${media.bytes.byteLength}"`;
     if (request.headers.get('if-none-match') === etag) {
-      return new Response(null, {
-        status: 304,
-        headers: {
-          'Cache-Control': cacheControl,
-          ETag: etag,
-        },
-      });
+      return new Response(null, { status: 304 });
     }
-    const headers: Record<string, string> = {
-      'Content-Type': media.mime,
-      'Content-Length': String(media.bytes.byteLength),
-      'Cache-Control': cacheControl,
-      ETag: etag,
-    };
-    const bodyBuf = media.bytes.slice().buffer as ArrayBuffer;
-    if (edgeCache) {
-      const cacheRes = new Response(bodyBuf.slice(0), { status: 200, headers });
-      const putPromise = edgeCache.put(edgeCacheKey, cacheRes).catch(() => {});
-      if (ctx?.waitUntil) ctx.waitUntil(putPromise);
-    }
-    return new Response(request.method === 'HEAD' ? null : bodyBuf, {
+    return new Response(media.bytes.slice().buffer as ArrayBuffer, {
       status: 200,
-      headers,
+      headers: {
+        'Content-Type': media.mime,
+        'Cache-Control': 'public, max-age=2592000, stale-while-revalidate=86400',
+        ETag: etag,
+      },
     });
   }
 
-  // --- Public: Live CMS Content (redacted — strips private banking & admin email) ---
+  // --- Public: Live CMS Content (no-store so admin edits & deletions take effect immediately) ---
   if (pathname === '/api/cms' && request.method === 'GET') {
     const cmsMeta = await fetchEdgeCmsWithMeta(env, ctx);
     if (!cmsMeta.isLive) {
@@ -2885,20 +2115,20 @@ async function handleApiInner(
         { 'Cache-Control': 'no-store' }
       );
     }
-    const leanCms = redactPublicCms(externalizeCmsMedia(cmsMeta.cms));
+    const leanCms = externalizeCmsMedia(cmsMeta.cms);
     return jsonResponse(leanCms, 200, {
-      'Cache-Control': 'public, max-age=60, s-maxage=300, stale-while-revalidate=600',
+      'Cache-Control': 'no-store',
     });
   }
 
-  // --- Public: Google Profile Proxy (cached at edge when not forcing refresh) ---
+  // --- Public: Google Profile Proxy ---
   if (pathname === '/api/google-profile' && request.method === 'GET') {
     const force = url.searchParams.get('refresh') === '1';
     const profileMeta = await fetchEdgeGoogleProfileWithMeta(env, force, ctx);
     return jsonResponse(profileMeta.data, 200, {
-      'Cache-Control': force
-        ? 'no-store, no-cache, must-revalidate'
-        : 'public, max-age=300, s-maxage=14400, stale-while-revalidate=86400',
+      'Cache-Control': profileMeta.cacheable
+        ? 'public, max-age=600, s-maxage=43200'
+        : 'no-store',
     });
   }
 
@@ -3006,8 +2236,7 @@ async function handleApiInner(
           slot_time: string;
           status: string;
         }>;
-        const refs = rows.map((r) => r.reference || '').filter(Boolean);
-        const metaMap = refs.length > 0 ? await readBookingMetaMap(env, refs) : new Map();
+        const metaMap = rows.length > 0 ? await readBookingMetaMap(env) : new Map();
         rows.forEach((r) => {
           const effStatus =
             (r.reference ? metaMap.get(r.reference.toLowerCase())?.status : undefined) || r.status;
@@ -3271,32 +2500,10 @@ async function handleApiInner(
     }
   }
 
-  // --- Private: Client Booking Lookup by exact Tattoo-XXXXXX + ownership verification ---
+  // --- Public: Client Booking Lookup by Tattoo-XXXXXX ---
   const clientLookupMatch = pathname.match(/^\/api\/bookings\/([^/]+)$/);
   if (clientLookupMatch && request.method === 'GET' && hasSupabaseService(env)) {
-    const privateHeaders = {
-      'Cache-Control': 'private, no-store, no-cache, must-revalidate',
-      'X-Robots-Tag': 'noindex, nofollow',
-    };
-    if (!checkEdgeTrackRateLimit(request)) {
-      return jsonResponse({ error: 'Too many lookup attempts. Please wait a minute and try again.' }, 429, privateHeaders);
-    }
-    const ref = decodeURIComponent(clientLookupMatch[1]!).trim();
-    if (!BOOKING_REF_REGEX.test(ref)) {
-      return jsonResponse({ error: 'No matching booking was found for that reference and email.' }, 404, privateHeaders);
-    }
-    const suppliedEmail =
-      request.headers.get('x-booking-email') || url.searchParams.get('email') || '';
-    const adminSession = await getAdminSession(request, env);
-    const cookies = parseCookies(request.headers.get('cookie'));
-    const clientSession = await verifyClientSessionToken(env, cookies[CLIENT_SESSION_COOKIE_NAME]);
-    if (!adminSession && !clientSession && !suppliedEmail.trim()) {
-      return jsonResponse(
-        { error: 'Please provide both your Tattoo-XXXXXX reference and the email used on your booking.' },
-        401,
-        privateHeaders
-      );
-    }
+    const ref = decodeURIComponent(clientLookupMatch[1]!);
     const res = await fetch(
       sbUrl(
         env,
@@ -3307,46 +2514,19 @@ async function handleApiInner(
       { headers: supabaseHeaders(env) }
     );
     const rows = res.ok ? ((await res.json()) as Array<Record<string, unknown>>) : [];
-    if (!rows[0]) {
-      return jsonResponse({ error: 'No matching booking was found for that reference and email.' }, 404, privateHeaders);
-    }
+    if (!rows[0]) return jsonResponse({ error: 'Booking not found.' }, 404);
     const mapped = mapSupabaseBooking(rows[0]);
-    const allowed = await isAuthorizedForEdgeBooking(request, env, mapped, suppliedEmail);
-    if (!allowed) {
-      return jsonResponse({ error: 'No matching booking was found for that reference and email.' }, 404, privateHeaders);
-    }
-    const [metaMap, edgeCms] = await Promise.all([
-      readBookingMetaMap(env, mapped.reference),
-      fetchEdgeCms(env),
-    ]);
-    return jsonResponse(
-      toEdgeClientStatus(applyBookingMeta(mapped, metaMap.get(mapped.reference.toLowerCase())), edgeCms),
-      200,
-      privateHeaders
-    );
+    const metaMap = await readBookingMetaMap(env, mapped.reference);
+    return jsonResponse(toEdgeClientStatus(applyBookingMeta(mapped, metaMap.get(mapped.reference.toLowerCase()))));
   }
 
-  // --- Private: Step 3 — Client Accept/Decline Quote (ownership verified) ---
+  // --- Public: Step 3 — Client Accept/Decline Quote ---
   const respondMatch = pathname.match(/^\/api\/bookings\/([^/]+)\/respond$/);
   if (respondMatch && request.method === 'POST' && hasSupabaseService(env)) {
-    const privateHeaders = {
-      'Cache-Control': 'private, no-store, no-cache, must-revalidate',
-      'X-Robots-Tag': 'noindex, nofollow',
-    };
-    if (!checkEdgeTrackRateLimit(request)) {
-      return jsonResponse({ error: 'Too many attempts. Please wait a minute and try again.' }, 429, privateHeaders);
-    }
-    const ref = decodeURIComponent(respondMatch[1]!).trim();
-    if (!BOOKING_REF_REGEX.test(ref)) {
-      return jsonResponse({ error: 'No matching booking was found for that reference and email.' }, 404, privateHeaders);
-    }
-    const body = (await request.json().catch(() => ({}))) as {
-      action?: string;
-      reason?: string;
-      clientEmail?: string;
-    };
+    const ref = decodeURIComponent(respondMatch[1]!);
+    const body = (await request.json().catch(() => ({}))) as { action?: string; reason?: string };
     const action = body.action === 'decline' ? 'decline' : body.action === 'accept' ? 'accept' : '';
-    if (!action) return jsonResponse({ error: 'Invalid action.' }, 400, privateHeaders);
+    if (!action) return jsonResponse({ error: 'Invalid action.' }, 400);
     const nextStatus = action === 'accept' ? 'accepted' : 'declined';
     const now = new Date().toISOString();
     const lookupRes = await fetch(
@@ -3359,19 +2539,8 @@ async function handleApiInner(
       { headers: supabaseHeaders(env) }
     );
     const foundRows = lookupRes.ok ? ((await lookupRes.json()) as Array<Record<string, unknown>>) : [];
-    if (!foundRows[0]) {
-      return jsonResponse({ error: 'No matching booking was found for that reference and email.' }, 404, privateHeaders);
-    }
+    if (!foundRows[0]) return jsonResponse({ error: 'Booking not found.' }, 404);
     const mapped = mapSupabaseBooking(foundRows[0]);
-    const allowed = await isAuthorizedForEdgeBooking(
-      request,
-      env,
-      mapped,
-      body.clientEmail || request.headers.get('x-booking-email')
-    );
-    if (!allowed) {
-      return jsonResponse({ error: 'No matching booking was found for that reference and email.' }, 404, privateHeaders);
-    }
     await fetch(
       sbUrl(env, `/rest/v1/bookings?id=eq.${encodeURIComponent(mapped.id)}`),
       {
@@ -3386,43 +2555,26 @@ async function handleApiInner(
       clientDeclinedReason: action === 'decline' ? String(body.reason || '') : null,
     };
     await writeBookingMeta(env, mapped.id, mapped.reference, metaPatch);
-    const [metaMap, edgeCms] = await Promise.all([
-      readBookingMetaMap(env, mapped.reference),
-      fetchEdgeCms(env),
-    ]);
+    const metaMap = await readBookingMetaMap(env, mapped.reference);
     return jsonResponse(
       toEdgeClientStatus(
         applyBookingMeta(
           { ...mapped, status: nextStatus },
           { ...(metaMap.get(mapped.reference.toLowerCase()) || {}), ...metaPatch }
-        ),
-        edgeCms
-      ),
-      200,
-      privateHeaders
+        )
+      )
     );
   }
 
-  // --- Private: Step 4 — Upload Deposit POP after quote acceptance (ownership verified) ---
+  // --- Public: Step 4 — Upload Deposit POP after quote acceptance ---
   const proofMatch = pathname.match(/^\/api\/bookings\/([^/]+)\/proof$/);
   if (proofMatch && request.method === 'POST' && hasSupabaseService(env)) {
-    const privateHeaders = {
-      'Cache-Control': 'private, no-store, no-cache, must-revalidate',
-      'X-Robots-Tag': 'noindex, nofollow',
-    };
-    if (!checkEdgeTrackRateLimit(request)) {
-      return jsonResponse({ error: 'Too many attempts. Please wait a minute and try again.' }, 429, privateHeaders);
-    }
-    const ref = decodeURIComponent(proofMatch[1]!).trim();
-    if (!BOOKING_REF_REGEX.test(ref)) {
-      return jsonResponse({ error: 'No matching booking was found for that reference and email.' }, 404, privateHeaders);
-    }
+    const ref = decodeURIComponent(proofMatch[1]!);
     const body = (await request.json().catch(() => ({}))) as {
       proofOfPayment?: { name?: string; mimeType?: string; base64Data?: string };
-      clientEmail?: string;
     };
     if (!body.proofOfPayment?.base64Data) {
-      return jsonResponse({ error: 'Proof of payment file is required.' }, 400, privateHeaders);
+      return jsonResponse({ error: 'Proof of payment file is required.' }, 400);
     }
     const lookupRes = await fetch(
       sbUrl(
@@ -3435,28 +2587,17 @@ async function handleApiInner(
     );
     const foundRows = lookupRes.ok ? ((await lookupRes.json()) as Array<Record<string, unknown>>) : [];
     if (!foundRows[0]) {
-      return jsonResponse({ error: 'No matching booking was found for that reference and email.' }, 404, privateHeaders);
-    }
-    const baseMapped = mapSupabaseBooking(foundRows[0]);
-    const allowed = await isAuthorizedForEdgeBooking(
-      request,
-      env,
-      baseMapped,
-      body.clientEmail || request.headers.get('x-booking-email')
-    );
-    if (!allowed) {
-      return jsonResponse({ error: 'No matching booking was found for that reference and email.' }, 404, privateHeaders);
+      return jsonResponse({ error: 'Booking not found.' }, 404);
     }
     const metaMap = await readBookingMetaMap(env, String(foundRows[0].reference || ref));
     const current = applyBookingMeta(
-      baseMapped,
+      mapSupabaseBooking(foundRows[0]),
       metaMap.get(String(foundRows[0].reference || ref).toLowerCase())
     );
     if (current.status !== 'accepted' && current.status !== 'rejected') {
       return jsonResponse(
         { error: 'Please accept your quotation before uploading deposit proof of payment.' },
-        409,
-        privateHeaders
+        409
       );
     }
 
@@ -3550,7 +2691,7 @@ async function handleApiInner(
         finalBalance: `R${mapped.finalBalanceZar}.00 (due on completion via Cash or EFT)`,
       },
     });
-    return jsonResponse(toEdgeClientStatus(mapped, edgeCms));
+    return jsonResponse(toEdgeClientStatus(mapped));
   }
 
   // --- Client Accounts & Portal ---
@@ -3784,7 +2925,7 @@ async function handleApiInner(
 
     let bookings: ReturnType<typeof toEdgeClientStatus>[] = [];
     if (hasSupabaseService(env)) {
-      const [res, metaMap, edgeCms] = await Promise.all([
+      const [res, metaMap] = await Promise.all([
         fetch(
           sbUrl(
             env,
@@ -3795,16 +2936,12 @@ async function handleApiInner(
           { headers: supabaseHeaders(env) }
         ).catch(() => null),
         readBookingMetaMap(env),
-        fetchEdgeCms(env),
       ]);
       if (res && res.ok) {
         const rows = (await res.json()) as Array<Record<string, unknown>>;
         bookings = rows.map((r) => {
           const mapped = mapSupabaseBooking(r);
-          return toEdgeClientStatus(
-            applyBookingMeta(mapped, metaMap.get(mapped.reference.toLowerCase())),
-            edgeCms
-          );
+          return toEdgeClientStatus(applyBookingMeta(mapped, metaMap.get(mapped.reference.toLowerCase())));
         });
       }
     }
@@ -3819,52 +2956,18 @@ async function handleApiInner(
 
   const finalProofMatch = pathname.match(/^\/api\/bookings\/([^/]+)\/final-proof$/);
   if (finalProofMatch && request.method === 'POST' && hasSupabaseService(env)) {
-    const privateHeaders = {
-      'Cache-Control': 'private, no-store, no-cache, must-revalidate',
-      'X-Robots-Tag': 'noindex, nofollow',
-    };
-    if (!checkEdgeTrackRateLimit(request)) {
-      return jsonResponse({ error: 'Too many attempts. Please wait a minute and try again.' }, 429, privateHeaders);
-    }
-    const ref = decodeURIComponent(finalProofMatch[1]!).trim();
-    if (!BOOKING_REF_REGEX.test(ref)) {
-      return jsonResponse({ error: 'No matching booking was found for that reference and email.' }, 404, privateHeaders);
-    }
+    const ref = decodeURIComponent(finalProofMatch[1]!);
     const body = (await request.json().catch(() => ({}))) as {
       proofOfPayment?: { name?: string; mimeType?: string; base64Data?: string };
-      clientEmail?: string;
     };
     if (!body.proofOfPayment?.base64Data) {
-      return jsonResponse({ error: 'Final balance proof of payment is required.' }, 400, privateHeaders);
-    }
-    const lookupRes = await fetch(
-      sbUrl(
-        env,
-        `/rest/v1/bookings?select=id,reference,artist_id,artist_name,style_id,style_name,slot_date,slot_time,slot_key,deposit_zar,client_name,client_email,client_phone,placement,story_notes,status,rejection_reason,pop_storage_path,pop_original_name,pop_mime_type,ref_storage_path,ref_original_name,ref_mime_type,created_at,updated_at,verified_at,verified_by&reference=ilike.${encodeURIComponent(
-          ref
-        )}&limit=1`
-      ),
-      { headers: supabaseHeaders(env) }
-    );
-    const lookupRows = lookupRes.ok ? ((await lookupRes.json()) as Array<Record<string, unknown>>) : [];
-    if (!lookupRows[0]) {
-      return jsonResponse({ error: 'No matching booking was found for that reference and email.' }, 404, privateHeaders);
-    }
-    const lookupMapped = mapSupabaseBooking(lookupRows[0]);
-    const allowed = await isAuthorizedForEdgeBooking(
-      request,
-      env,
-      lookupMapped,
-      body.clientEmail || request.headers.get('x-booking-email')
-    );
-    if (!allowed) {
-      return jsonResponse({ error: 'No matching booking was found for that reference and email.' }, 404, privateHeaders);
+      return jsonResponse({ error: 'Final balance proof of payment is required.' }, 400);
     }
     const stored = await uploadToSupabaseBucket(env, 'proofs-of-payment', body.proofOfPayment);
     const patchRes = await fetch(
       sbUrl(
         env,
-        `/rest/v1/bookings?id=eq.${encodeURIComponent(lookupMapped.id)}&status=eq.confirmed`
+        `/rest/v1/bookings?reference=ilike.${encodeURIComponent(ref)}&status=eq.confirmed`
       ),
       {
         method: 'PATCH',
@@ -3876,8 +2979,7 @@ async function handleApiInner(
     if (!rows[0]) {
       return jsonResponse(
         { error: 'Final balance payment is only available for confirmed bookings.' },
-        409,
-        privateHeaders
+        409
       );
     }
     const mapped = mapSupabaseBooking(rows[0]);
@@ -3904,7 +3006,7 @@ async function handleApiInner(
       signedFileLabel: `Final Balance POP: ${stored.originalName}`,
     });
     return jsonResponse({
-      ...toEdgeClientStatus(merged, edgeCms),
+      ...toEdgeClientStatus(merged),
       finalBalanceStatus: 'pending_verification',
       hasFinalBalanceReceipt: true,
       finalReceiptOriginalName: stored.originalName,
@@ -4254,171 +3356,6 @@ async function handleApiInner(
     });
   }
 
-  // --- Protected AI Caption Route (Cloudflare Workers AI — Llama 4 Scout) ---
-  if (pathname === '/api/ai-caption' && request.method === 'POST') {
-    const session = await getAdminSession(request, env);
-    if (!session) return jsonResponse({ error: 'Authentication required.' }, 401);
-    if (
-      parseCookies(request.headers.get('cookie'))[SESSION_COOKIE_NAME] &&
-      !hasValidCsrfOrigin(request)
-    ) {
-      return jsonResponse({ error: 'Request origin verification failed.' }, 403);
-    }
-
-    const body = (await request.json().catch(() => ({}))) as {
-      imageBase64?: unknown;
-      base64Data?: unknown;
-      categories?: unknown;
-      originalName?: unknown;
-    };
-
-    const rawImage = String(body.imageBase64 ?? body.base64Data ?? '').trim();
-    if (!/^data:image\/(jpeg|jpg|png|webp);base64,/i.test(rawImage)) {
-      return jsonResponse(
-        { error: 'Please provide a valid base64 JPG, PNG, or WebP image data URI.' },
-        400
-      );
-    }
-
-    const imgBytes = base64ToBytes(rawImage);
-    if (imgBytes.length === 0 || imgBytes.length > 5 * 1024 * 1024) {
-      return jsonResponse({ error: 'Image must be between 1 byte and 5 MB.' }, 400);
-    }
-
-    const rawCategories = Array.isArray(body.categories) ? body.categories : [];
-    const categories = Array.from(
-      new Set(
-        rawCategories
-          .map((c) => String(c || '').replace(/[\r\n\t]+/g, ' ').trim().slice(0, 60))
-          .filter(Boolean)
-      )
-    ).slice(0, 30);
-    if (categories.length === 0) {
-      categories.push('Main');
-    }
-
-    const defaultCategory = categories.includes('Main') ? 'Main' : categories[0]!;
-    const cleanText = (val: unknown, maxLen: number): string =>
-      String(val ?? '')
-        .replace(/[\u0000-\u001F\u007F]+/g, ' ')
-        .replace(/\s+/g, ' ')
-        .trim()
-        .slice(0, maxLen);
-
-    const buildFallback = () => ({
-      title: 'Custom Tattoo Artwork',
-      category: defaultCategory,
-      alt: 'Custom tattoo design by RainSmiles Ink Midrand',
-      description:
-        'Custom tattoo artwork crafted at RainSmiles Ink in Midrand, Johannesburg. Reach out for a consultation to plan your next piece.',
-      fallback: true,
-    });
-
-    const matchCategory = (candidate: string): string => {
-      const cleaned = candidate.trim().toLowerCase();
-      if (!cleaned) return defaultCategory;
-      const exact = categories.find((c) => c.toLowerCase() === cleaned);
-      if (exact) return exact;
-      const partial = categories.find(
-        (c) => c.toLowerCase().includes(cleaned) || cleaned.includes(c.toLowerCase())
-      );
-      return partial || defaultCategory;
-    };
-
-    const parseAiJson = (rawOutput: unknown): Record<string, unknown> | null => {
-      if (!rawOutput) return null;
-      const root =
-        typeof rawOutput === 'object' && rawOutput !== null && 'response' in rawOutput
-          ? (rawOutput as { response?: unknown }).response
-          : rawOutput;
-      if (root && typeof root === 'object' && !Array.isArray(root)) {
-        return root as Record<string, unknown>;
-      }
-      if (typeof root !== 'string') return null;
-      let text = root.trim();
-      text = text.replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/i, '').trim();
-      const firstBrace = text.indexOf('{');
-      const lastBrace = text.lastIndexOf('}');
-      if (firstBrace !== -1 && lastBrace > firstBrace) {
-        text = text.slice(firstBrace, lastBrace + 1);
-      }
-      try {
-        const parsed = JSON.parse(text);
-        return parsed && typeof parsed === 'object' && !Array.isArray(parsed)
-          ? (parsed as Record<string, unknown>)
-          : null;
-      } catch {
-        return null;
-      }
-    };
-
-    if (!env.AI || typeof env.AI.run !== 'function') {
-      return jsonResponse(buildFallback(), 200);
-    }
-
-    try {
-      const categoryListText = categories.join(', ');
-      const aiResponse = await env.AI.run('@cf/meta/llama-4-scout-17b-16e-instruct', {
-        messages: [
-          {
-            role: 'system',
-            content:
-              'You are an SEO copywriter for RainSmiles Ink, a custom tattoo studio in Midrand, Johannesburg, South Africa. Always respond with ONLY a single valid JSON object (no markdown fences, no commentary).',
-          },
-          {
-            role: 'user',
-            content: [
-              {
-                type: 'text',
-                text: `Analyze this tattoo photograph and return ONLY valid JSON with these exact keys:
-- "title": short, descriptive tattoo title (3 to 6 words, no quotes or hashtags)
-- "category": MUST match exactly one of these existing portfolio categories: [${categoryListText}]
-- "alt": concise SEO alt text describing the tattoo design, body placement if visible, and ending with or mentioning "RainSmiles Ink Midrand"
-- "description": 1 to 2 natural, engaging sentences describing the artwork, linework/shading style, and craft for a portfolio caption.
-
-Return ONLY the raw JSON object.`,
-              },
-              {
-                type: 'image_url',
-                image_url: {
-                  url: rawImage,
-                },
-              },
-            ],
-          },
-        ],
-        max_tokens: 350,
-      });
-
-      const parsed = parseAiJson(aiResponse);
-      if (!parsed) {
-        return jsonResponse(buildFallback(), 200);
-      }
-
-      const fallback = buildFallback();
-      const title = cleanText(parsed.title, 80) || fallback.title;
-      const category = matchCategory(cleanText(parsed.category, 60));
-      let alt = cleanText(parsed.alt, 180) || fallback.alt;
-      if (!/rainsmiles/i.test(alt)) {
-        alt = cleanText(`${alt} — RainSmiles Ink Midrand`, 180);
-      }
-      const description = cleanText(parsed.description, 360) || fallback.description;
-
-      return jsonResponse(
-        {
-          title,
-          category,
-          alt,
-          description,
-          fallback: false,
-        },
-        200
-      );
-    } catch {
-      return jsonResponse(buildFallback(), 200);
-    }
-  }
-
   // --- Protected Admin Routes ---
   if (pathname.startsWith('/api/admin/')) {
     const session = await getAdminSession(request, env);
@@ -4456,15 +3393,10 @@ Return ONLY the raw JSON object.`,
         },
         updatedAt: new Date().toISOString(),
       });
-      const migrated = await migrateCmsDataUrisToAssets(env, updated, ctx);
-      const saveRes = await persistEdgeCmsDetailed(env, migrated, email, ctx);
-      if (!saveRes.ok && hasSupabaseService(env)) {
+      const persisted = await persistEdgeCms(env, updated, email, ctx);
+      if (!persisted && hasSupabaseService(env)) {
         return jsonResponse(
-          {
-            error:
-              saveRes.error ||
-              'Could not save notification email to Supabase. Check SUPABASE_SECRET_KEY permissions.',
-          },
+          { error: 'Could not save notification email to Supabase. Check SUPABASE_SECRET_KEY permissions.' },
           502
         );
       }
@@ -4541,22 +3473,7 @@ Return ONLY the raw JSON object.`,
       return jsonResponse({ ok: true, channel: result.channel, recipient: targetEmail });
     }
 
-    // Admin CMS read (returns full unredacted settings including banking details & admin email)
-    if (pathname === '/api/admin/cms' && request.method === 'GET') {
-      const cmsMeta = await fetchEdgeCmsWithMeta(env, ctx);
-      if (!cmsMeta.isLive) {
-        return jsonResponse(
-          { error: 'Unable to load live CMS content right now. Please try again.' },
-          503,
-          { 'Cache-Control': 'private, no-store' }
-        );
-      }
-      return jsonResponse(externalizeCmsMedia(cmsMeta.cms), 200, {
-        'Cache-Control': 'private, no-store',
-      });
-    }
-
-    // Admin CMS update (only fetches existing CMS if legacy /api/media/ refs remain, and migrates inline data URIs to asset rows)
+    // Admin CMS update (persists to KV, studio_cms, or audit_logs fallback)
     if (pathname === '/api/admin/cms' && request.method === 'PUT') {
       try {
         const body = await request.json();
@@ -4564,34 +3481,14 @@ Return ONLY the raw JSON object.`,
           ...(body && typeof body === 'object' ? body : {}),
           updatedAt: new Date().toISOString(),
         });
-        let existingCms: CmsContent | null = null;
-        if (containsExternalizedMediaRef(sanitized)) {
-          const existingMeta = await fetchEdgeCmsWithMeta(env, ctx);
-          if (!existingMeta.isLive) {
-            return jsonResponse(
-              {
-                error:
-                  'Could not load existing stored images before saving. Please wait a moment and try again so your images are preserved.',
-              },
-              503
-            );
-          }
-          existingCms = existingMeta.cms;
-        }
-        const rehydrated = rehydrateCmsMedia(sanitized, existingCms);
-        const migrated = await migrateCmsDataUrisToAssets(env, rehydrated, ctx);
-        const saveRes = await persistEdgeCmsDetailed(env, migrated, undefined, ctx);
-        if (!saveRes.ok && hasSupabaseService(env)) {
+        const persisted = await persistEdgeCms(env, sanitized, undefined, ctx);
+        if (!persisted && hasSupabaseService(env)) {
           return jsonResponse(
-            {
-              error:
-                saveRes.error ||
-                'Could not persist CMS changes to Supabase. Check SUPABASE_SECRET_KEY permissions.',
-            },
+            { error: 'Could not persist CMS changes to Supabase. Check SUPABASE_SECRET_KEY permissions.' },
             502
           );
         }
-        return jsonResponse(externalizeCmsMedia(migrated));
+        return jsonResponse(sanitized);
       } catch (err) {
         return jsonResponse(
           { error: err instanceof Error ? err.message : 'Invalid CMS payload.' },
@@ -4600,168 +3497,7 @@ Return ONLY the raw JSON object.`,
       }
     }
 
-    // Admin CMS one-click image recovery (scans KV cache + audit_logs snapshots for missing data: URIs)
-    if (pathname === '/api/admin/cms/recover-media' && request.method === 'POST') {
-      try {
-        const currentMeta = await fetchEdgeCmsWithMeta(env, ctx);
-        if (!currentMeta.isLive) {
-          return jsonResponse(
-            { error: 'Unable to load current CMS content right now. Please try again.' },
-            503
-          );
-        }
-
-        const candidateSnapshots: CmsContent[] = [];
-        let checkedSnapshots = 0;
-
-        if (env.PROFILE_CACHE) {
-          const kvRaw = await env.PROFILE_CACHE.get(CMS_CACHE_KEY).catch(() => null);
-          if (kvRaw) {
-            try {
-              const kvParsed = sanitizeCmsContent(JSON.parse(kvRaw));
-              candidateSnapshots.push(kvParsed);
-              checkedSnapshots++;
-            } catch {
-              // ignore invalid KV payload
-            }
-          }
-        }
-
-        if (hasSupabaseService(env)) {
-          const snapRes = await fetchWithTimeout(
-            sbUrl(
-              env,
-              '/rest/v1/audit_logs?select=details,created_at&actor=eq.__sys_cms__&action=eq.sys_cms_snapshot&order=created_at.desc&limit=25'
-            ),
-            { headers: supabaseHeaders(env) },
-            9000
-          ).catch(() => null);
-          if (snapRes && snapRes.ok) {
-            try {
-              const rows = (await snapRes.json()) as Array<{ details?: string }>;
-              for (const row of rows) {
-                if (!row.details) continue;
-                try {
-                  const parsed = sanitizeCmsContent(JSON.parse(row.details));
-                  candidateSnapshots.push(parsed);
-                  checkedSnapshots++;
-                } catch {
-                  // ignore malformed snapshot
-                }
-              }
-            } catch {
-              // ignore snapshot parse failures
-            }
-          }
-        }
-
-        const current = currentMeta.cms;
-        const needsRestore = (url?: string | null) => isExternalizedMediaRef(url);
-        const restoredKeys: string[] = [];
-        const stillMissingKeys: string[] = [];
-
-        const findBestSingle = (
-          key: 'home-hero' | 'home-poster' | 'about-hero' | 'about-artist',
-          getter: (c: CmsContent) => string | undefined
-        ): string | undefined => {
-          const currentVal = getter(current);
-          if (!needsRestore(currentVal)) return currentVal;
-          for (const snap of candidateSnapshots) {
-            const val = getter(snap);
-            if (isRealStoredMedia(val)) {
-              restoredKeys.push(key);
-              return val;
-            }
-          }
-          stillMissingKeys.push(key);
-          return currentVal;
-        };
-
-        const nextHomeHero = findBestSingle('home-hero', (c) => c.home?.heroBackgroundUrl);
-        const nextHomePoster = findBestSingle('home-poster', (c) => c.home?.heroPosterUrl);
-        const nextAboutHero = findBestSingle('about-hero', (c) => c.about?.heroBackgroundUrl);
-        const nextAboutArtist = findBestSingle('about-artist', (c) => c.about?.artistImageUrl);
-
-        const recoverCollection = <T extends { id: string; title: string; imageUrl: string }>(
-          items: T[],
-          prefix: 'portfolio-' | 'healed-',
-          picker: (c: CmsContent) => Array<{ id: string; title?: string; imageUrl?: string }>
-        ): T[] =>
-          items.map((item) => {
-            if (!needsRestore(item.imageUrl)) return item;
-            for (const snap of candidateSnapshots) {
-              const list = picker(snap) || [];
-              const byId = list.find((s) => s.id === item.id && isRealStoredMedia(s.imageUrl));
-              if (byId?.imageUrl) {
-                restoredKeys.push(`${prefix}${item.id} (${item.title})`);
-                return { ...item, imageUrl: byId.imageUrl };
-              }
-              const byTitle = list.find(
-                (s) =>
-                  s.title &&
-                  s.title.trim().toLowerCase() === item.title.trim().toLowerCase() &&
-                  isRealStoredMedia(s.imageUrl)
-              );
-              if (byTitle?.imageUrl) {
-                restoredKeys.push(`${prefix}${item.id} (${item.title})`);
-                return { ...item, imageUrl: byTitle.imageUrl };
-              }
-            }
-            stillMissingKeys.push(`${prefix}${item.id} (${item.title})`);
-            return item;
-          });
-
-        const nextPortfolio = recoverCollection(
-          current.portfolioItems,
-          'portfolio-',
-          (c) => c.portfolioItems
-        );
-        const nextHealed = recoverCollection(
-          current.healedGallery,
-          'healed-',
-          (c) => c.healedGallery
-        );
-
-        const updated: CmsContent =
-          restoredKeys.length > 0
-            ? {
-                ...current,
-                updatedAt: new Date().toISOString(),
-                home: {
-                  ...current.home,
-                  heroBackgroundUrl: nextHomeHero || '',
-                  heroPosterUrl: nextHomePoster || '',
-                },
-                about: {
-                  ...current.about,
-                  heroBackgroundUrl: nextAboutHero || '',
-                  artistImageUrl: nextAboutArtist || '',
-                },
-                portfolioItems: nextPortfolio,
-                healedGallery: nextHealed,
-              }
-            : current;
-
-        if (restoredKeys.length > 0) {
-          await persistEdgeCms(env, updated, undefined, ctx);
-        }
-
-        return jsonResponse({
-          restoredCount: restoredKeys.length,
-          restoredKeys,
-          stillMissingKeys,
-          checkedSnapshots,
-          cms: externalizeCmsMedia(updated),
-        });
-      } catch (err) {
-        return jsonResponse(
-          { error: err instanceof Error ? err.message : 'Recovery scan failed.' },
-          500
-        );
-      }
-    }
-
-    // Admin CMS image / video / PDF upload (stores content-addressed asset row & returns compact URL)
+    // Admin CMS image / video / PDF upload (returns verified data URI safe for edge storage)
     if (pathname === '/api/admin/media' && request.method === 'POST') {
       const body = (await request.json().catch(() => ({}))) as {
         base64Data?: string;
@@ -4793,18 +3529,9 @@ Return ONLY the raw JSON object.`,
           400
         );
       }
-      const keyIssue = diagnoseSupabaseKeyIssue(env);
-      if (keyIssue && hasSupabaseService(env)) {
-        return jsonResponse({ error: keyIssue }, 502);
-      }
-      const assetResult = await persistEdgeMediaAsset(env, raw, ctx, {
-        warmCache: true,
-        tryStorage: true,
-        allowBucketEnsure: true,
-      });
       return jsonResponse(
         {
-          url: assetResult.url || raw,
+          url: raw,
           originalName: String(body.originalName || 'media').slice(0, 80),
           kind: isVideo ? 'video' : isPdf ? 'pdf' : 'image',
         },
@@ -4824,13 +3551,12 @@ Return ONLY the raw JSON object.`,
       const pageSize = Math.min(50, Math.max(1, Number(url.searchParams.get('pageSize') || 15)));
 
       const [allRes, metaMap] = await Promise.all([
-        fetchWithTimeout(
+        fetch(
           sbUrl(
             env,
             '/rest/v1/bookings?select=id,reference,artist_id,artist_name,style_id,style_name,slot_date,slot_time,slot_key,deposit_zar,client_name,client_email,client_phone,placement,story_notes,status,rejection_reason,pop_storage_path,pop_original_name,pop_mime_type,ref_storage_path,ref_original_name,ref_mime_type,created_at,updated_at,verified_at,verified_by&order=created_at.desc&limit=500'
           ),
-          { headers: supabaseHeaders(env) },
-          10000
+          { headers: supabaseHeaders(env) }
         ),
         readBookingMetaMap(env),
       ]);
@@ -5184,18 +3910,12 @@ Return ONLY the raw JSON object.`,
         return jsonResponse({ error: 'Valid date required.' }, 400);
       }
       const slotKey = `${slotDate}T${slotTime}|${artistId}`;
-      const res = await fetchWithTimeout(
-        sbUrl(env, '/rest/v1/blocked_slots'),
-        {
-          method: 'POST',
-          headers: supabaseHeaders(env, { Prefer: 'return=representation' }),
-          body: JSON.stringify({ artist_id: artistId, slot_date: slotDate, slot_time: slotTime, slot_key: slotKey, reason }),
-        },
-        8000
-      );
-      if (!res.ok) {
-        return jsonResponse({ error: await parseSupabaseError(res, 'Could not block slot') }, 400);
-      }
+      const res = await fetch(sbUrl(env, '/rest/v1/blocked_slots'), {
+        method: 'POST',
+        headers: supabaseHeaders(env, { Prefer: 'return=representation' }),
+        body: JSON.stringify({ artist_id: artistId, slot_date: slotDate, slot_time: slotTime, slot_key: slotKey, reason }),
+      });
+      if (!res.ok) return jsonResponse({ error: 'Could not block slot.' }, 400);
       const rows = (await res.json()) as Array<Record<string, unknown>>;
       return jsonResponse(mapSupabaseBlocked(rows[0]!), 201);
     }
@@ -5223,7 +3943,7 @@ Return ONLY the raw JSON object.`,
         return jsonResponse({ error: 'Reason required.' }, 400);
       }
 
-      const patchRes = await fetchWithTimeout(
+      const patchRes = await fetch(
         sbUrl(env, `/rest/v1/bookings?id=eq.${encodeURIComponent(id)}`),
         {
           method: 'PATCH',
@@ -5234,12 +3954,9 @@ Return ONLY the raw JSON object.`,
             updated_at: new Date().toISOString(),
             verified_at: new Date().toISOString(),
           }),
-        },
-        9000
+        }
       );
-      if (!patchRes.ok) {
-        return jsonResponse({ error: await parseSupabaseError(patchRes, 'Verification update failed') }, 502);
-      }
+      if (!patchRes.ok) return jsonResponse({ error: 'Verification update failed.' }, 502);
       const updatedRows = (await patchRes.json()) as Array<Record<string, unknown>>;
       if (!updatedRows[0]) return jsonResponse({ error: 'Booking not found.' }, 404);
       const base = mapSupabaseBooking(updatedRows[0]);

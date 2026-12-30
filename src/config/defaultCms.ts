@@ -115,6 +115,7 @@ export const DEFAULT_CMS_CONTENT: CmsContent = {
     consentFormUrl: '',
     consentFormName: '',
     googleCalendarClientId: '',
+    googleSiteVerification: '',
   },
   scheduling: {
     slotTimes: [...BUSINESS_CONFIG.slotSchedule],

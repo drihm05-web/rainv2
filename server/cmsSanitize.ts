@@ -1,5 +1,6 @@
 import { DEFAULT_CMS_CONTENT } from '../src/config/defaultCms.ts';
 import type { CmsContent } from '../src/types/cms.ts';
+import { normalizeGoogleSiteVerification } from '../src/utils/googleVerification.ts';
 
 export function isSafeMediaUrl(url: string): boolean {
   const trimmed = url.trim();
@@ -287,6 +288,7 @@ export function sanitizeCmsContent(input: unknown): CmsContent {
       consentFormUrl: rawConsentUrl && isSafeMediaUrl(rawConsentUrl) ? rawConsentUrl : '',
       consentFormName: String(rawSettings.consentFormName ?? '').trim().slice(0, 120),
       googleCalendarClientId: String(rawSettings.googleCalendarClientId ?? '').trim().slice(0, 200),
+      googleSiteVerification: normalizeGoogleSiteVerification(rawSettings.googleSiteVerification),
     },
     scheduling: {
       slotTimes: safeSlotTimes,

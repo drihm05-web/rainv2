@@ -1,7 +1,7 @@
 import { BUSINESS_CONFIG, STUDIO_ASSETS, resolveFastImageSrc } from '../src/config/business.ts';
 import type { CmsContent } from '../src/types/cms.ts';
+import { normalizeGoogleSiteVerification } from '../src/utils/googleVerification.ts';
 import type { GoogleBusinessProfileData } from '../src/types/studio.ts';
-import { redactPublicCms } from './cmsSanitize.ts';
 
 interface RouteMeta {
   title: string;
@@ -172,6 +172,8 @@ export function getCanonicalRedirect(opts: CanonicalRedirectOptions): {
 
   if (isSafeRead && /^\/index\.html?$/i.test(originalPath)) {
     targetPath = '/';
+  } else if (isSafeRead && /^\/styles\/?$/i.test(originalPath)) {
+    targetPath = '/#portfolio';
   } else if (
     isSafeRead &&
     originalPath.length > 1 &&
@@ -239,12 +241,11 @@ function buildNavHtml(): string {
           <span>${escapeHtml(BUSINESS_CONFIG.brandName)}</span>
         </a>
         <nav aria-label="Primary Navigation" class="rsi-ssr-nav">
-          <a href="/styles">Styles</a>
           <a href="/about">About</a>
           <a href="/aftercare">Aftercare</a>
           <a href="/healing-timeline">Healing</a>
           <a href="/faq">FAQ</a>
-          <a href="/contact">Contact</a>
+          <a href="/admin">Admin</a>
         </nav>
         <a href="/track" class="rsi-ssr-cta-stub">Book Session</a>
       </div>
@@ -259,9 +260,7 @@ function buildFooterHtml(): string {
         <p>${escapeHtml(BUSINESS_CONFIG.legalName)} · ${escapeHtml(BUSINESS_CONFIG.address.full)}</p>
         <p>${escapeHtml(BUSINESS_CONFIG.closingMotif)}</p>
         <nav aria-label="Footer Navigation">
-          <a href="/styles">Styles</a>
           <a href="/about">About</a>
-          <a href="/contact">Contact</a>
           <a href="/aftercare">Aftercare</a>
           <a href="/healing-timeline">Healing Timeline</a>
           <a href="/faq">FAQ</a>
@@ -297,28 +296,13 @@ export function getRouteMeta(pathname: string, cms?: CmsContent | null): RouteMe
         cms?.home?.heroSubtitle ||
         `Private custom tattoo studio at ${BUSINESS_CONFIG.address.full} specializing in story-driven tattoos, custom designs, and emotional storytelling through ink.`;
 
-      const ssrPortfolio =
-        cms && Array.isArray(cms.portfolioItems) && cms.portfolioItems.length > 0
-          ? pruneCmsForSsr(cms)?.portfolioItems || []
-          : BUSINESS_CONFIG.portfolioItems.map((p, idx) => ({
-              id: `default-${idx}`,
-              title: p.title,
-              category: 'Main',
-              styleLabel: p.style,
-              artist: BUSINESS_CONFIG.artistName,
-              placement: p.placement,
-              story: p.story,
-              imageUrl: '',
-              alt: `${p.title} — ${p.style} tattoo by RainSmiles Ink Midrand`,
-            }));
-
       return {
         title: 'RainSmiles Ink (Pty) Ltd | Custom Tattoo Studio, Midrand',
         description:
           'Story-driven custom tattoos in Riversands, Midrand, Johannesburg. Smiles Forged in Pain — private sessions with manual EFT booking verification.',
         robots: 'index, follow',
         canonicalPath: '/',
-        heading: 'RainSmiles Ink — Custom Tattoo Studio in Midrand',
+        heading: 'RainSmiles Ink',
         bodyHtml: `
           <section class="rsi-ssr-hero">
             ${heroBgHtml}
@@ -329,7 +313,7 @@ export function getRouteMeta(pathname: string, cms?: CmsContent | null): RouteMe
                   <source srcset="/assets/rainsmiles-flower-icon-272.webp 1x, /assets/rainsmiles-flower-icon-544.webp 2x" type="image/webp" />
                   <img src="/assets/rainsmiles-flower-icon.png" alt="${escapeHtml(BUSINESS_CONFIG.brandName)} emblem" width="310" height="224" class="rsi-ssr-emblem" />
                 </picture>
-                <h1 class="rsi-ssr-h1">${escapeHtml(BUSINESS_CONFIG.brandName)} — Custom Tattoo Studio in Midrand</h1>
+                <h1 class="rsi-ssr-h1">${escapeHtml(BUSINESS_CONFIG.brandName)}</h1>
                 <div class="rsi-ssr-tagline">
                   <span class="rsi-ssr-rule" aria-hidden="true"></span>
                   <p>${escapeHtml(BUSINESS_CONFIG.primaryTagline)}</p>
@@ -347,102 +331,9 @@ export function getRouteMeta(pathname: string, cms?: CmsContent | null): RouteMe
             <h2>Specialties</h2>
             <ul class="rsi-ssr-grid">${BUSINESS_CONFIG.specialties.map((s) => `<li class="rsi-ssr-card"><h3>${escapeHtml(s)}</h3></li>`).join('')}</ul>
             <h2>Selected Works</h2>
-            <ul class="rsi-ssr-grid">${ssrPortfolio
-              .map((p) => {
-                const safeImg = isSafeAssetSrc(p.imageUrl)
-                  ? `<img src="${escapeHtml(p.imageUrl)}" alt="${escapeHtml(p.alt || p.title)}" width="640" height="800" loading="lazy" decoding="async" />`
-                  : '';
-                const metaLine = [p.styleLabel || p.category, p.artist ? `Artist: ${p.artist}` : '', p.placement]
-                  .filter(Boolean)
-                  .join(' · ');
-                return `<li class="rsi-ssr-card">${safeImg}<h3>${escapeHtml(p.title)}</h3>${metaLine ? `<p><small>${escapeHtml(metaLine)}</small></p>` : ''}${p.story ? `<p>${escapeHtml(p.story)}</p>` : ''}</li>`;
-              })
-              .join('')}</ul>
+            <ul class="rsi-ssr-grid">${BUSINESS_CONFIG.portfolioItems.map((p) => `<li class="rsi-ssr-card"><h3>${escapeHtml(p.title)}</h3><p>${escapeHtml(p.story)}</p></li>`).join('')}</ul>
             <h2>Certifications &amp; Hygiene</h2>
             <ul class="rsi-ssr-grid">${BUSINESS_CONFIG.certifications.map((c) => `<li class="rsi-ssr-card"><p><strong>${escapeHtml(c.title)}:</strong> ${escapeHtml(c.summary)}</p></li>`).join('')}</ul>
-          </article>
-        `,
-      };
-    }
-
-    case '/styles': {
-      const stylesPortfolio =
-        cms && Array.isArray(cms.portfolioItems) && cms.portfolioItems.length > 0
-          ? pruneCmsForSsr(cms)?.portfolioItems || []
-          : BUSINESS_CONFIG.portfolioItems.map((p, idx) => ({
-              id: `default-${idx}`,
-              title: p.title,
-              category: 'Main',
-              styleLabel: p.style,
-              artist: BUSINESS_CONFIG.artistName,
-              placement: p.placement,
-              story: p.story,
-              imageUrl: '',
-              alt: `${p.title} — ${p.style} tattoo by RainSmiles Ink Midrand`,
-            }));
-      return {
-        title: 'Tattoo Styles & Portfolio | RainSmiles Ink Midrand',
-        description:
-          'Explore custom tattoo styles and portfolio work in Midrand — story-driven designs, fine-line florals, mandala geometry, and ornamental blackwork.',
-        robots: 'index, follow',
-        canonicalPath: '/styles',
-        heading: 'Tattoo Styles & Portfolio',
-        bodyHtml: `
-          <article>
-            <h1>Tattoo Styles &amp; Portfolio</h1>
-            <p>Custom tattoo disciplines crafted privately by ${escapeHtml(BUSINESS_CONFIG.artistName)} at ${escapeHtml(BUSINESS_CONFIG.legalName)} in Riversands, Midrand.</p>
-            <h2>Signature Tattoo Styles</h2>
-            <ul>${BUSINESS_CONFIG.tattooStyles
-              .map(
-                (s) =>
-                  `<li><h3>${escapeHtml(s.name)}</h3><p>${escapeHtml(s.summary)} Best for: ${escapeHtml(s.bestFor)}.</p></li>`
-              )
-              .join('')}</ul>
-            <h2>Selected Works by ${escapeHtml(BUSINESS_CONFIG.brandName)}</h2>
-            <ul>${stylesPortfolio
-              .map((p) => {
-                const safeImg = isSafeAssetSrc(p.imageUrl)
-                  ? `<img src="${escapeHtml(p.imageUrl)}" alt="${escapeHtml(p.alt || p.title)}" width="640" height="800" loading="lazy" decoding="async" />`
-                  : '';
-                return `<li>${safeImg}<h3>${escapeHtml(p.title)}</h3><p>${escapeHtml(p.styleLabel || p.category)} · ${escapeHtml(p.placement)}${p.artist ? ` · Artist: ${escapeHtml(p.artist)}` : ''} — ${escapeHtml(p.story)}</p></li>`;
-              })
-              .join('')}</ul>
-            <p>All portfolio work, custom designs, and brand assets belong to ${escapeHtml(BUSINESS_CONFIG.legalName)}. Where illustrative concept previews or mockups are shown, they are clearly labeled as concepts or mockups.</p>
-            <p><a href="/contact">Contact the studio</a> to request a consultation or custom quote.</p>
-          </article>
-        `,
-      };
-    }
-
-    case '/contact': {
-      const waDigits = (cms?.studioSettings?.whatsappNumber || '').replace(/[^\d]/g, '');
-      const contactPhoneLine =
-        waDigits.length >= 8
-          ? `+${waDigits} (WhatsApp &amp; direct studio line)`
-          : 'Direct WhatsApp details are shared upon quote submission or email enquiry.';
-      return {
-        title: 'Contact RainSmiles Ink | Midrand Studio, Hours & Directions',
-        description:
-          'Contact RainSmiles Ink in Riversands, Midrand. View studio address, email, WhatsApp, opening hours, parking info, and appointment instructions.',
-        robots: 'index, follow',
-        canonicalPath: '/contact',
-        heading: 'Contact RainSmiles Ink',
-        bodyHtml: `
-          <article>
-            <h1>Contact ${escapeHtml(BUSINESS_CONFIG.brandName)}</h1>
-            <p>Private custom tattoo studio in Midrand, Johannesburg — strictly by appointment.</p>
-            <h2>Studio Address &amp; Parking</h2>
-            <p>${escapeHtml(BUSINESS_CONFIG.address.full)}</p>
-            <p>Situated in the calm Riversands / Fourways corridor of Midrand with convenient access from William Nicol Drive (R511) and safe on-site parking available for confirmed appointments.</p>
-            <p><a href="${escapeHtml(BUSINESS_CONFIG.address.googleMapsSearchUrl)}">Open RainSmiles Ink on Google Maps</a></p>
-            <h2>Email &amp; Phone / WhatsApp</h2>
-            <p>Bookings &amp; Quotes: <a href="mailto:${escapeHtml(BUSINESS_CONFIG.contact.email)}">${escapeHtml(BUSINESS_CONFIG.contact.email)}</a></p>
-            <p>Privacy &amp; POPIA Information Officer: <a href="mailto:${escapeHtml(BUSINESS_CONFIG.contact.privacyEmail)}">${escapeHtml(BUSINESS_CONFIG.contact.privacyEmail)}</a></p>
-            <p>Phone / WhatsApp: ${contactPhoneLine}</p>
-            <h2>Opening Hours</h2>
-            <ul>${BUSINESS_CONFIG.hours.map((h) => `<li>${escapeHtml(h.day)}: ${escapeHtml(h.hours)}</li>`).join('')}</ul>
-            <h2>Consultation &amp; Quote Turnaround</h2>
-            <p>${escapeHtml(BUSINESS_CONFIG.bookingPolicy.depositRule)} Quote enquiries and EFT verifications are typically answered within 2–12 business hours during studio days. Clients must be ${BUSINESS_CONFIG.bookingPolicy.minimumAge}+ with valid photo ID.</p>
           </article>
         `,
       };
@@ -469,7 +360,6 @@ export function getRouteMeta(pathname: string, cms?: CmsContent | null): RouteMe
             <p>Guided by Resilience, Authenticity, Growth, and Community, the long-term vision is a multi-disciplinary creative studio encompassing tattooing, painting, digital art, fashion, music, and creative storytelling — honoring Mila Brown’s dream.</p>
             <h2>5. Partnership and Sponsorship Opportunities (Actively Seeking Partnerships)</h2>
             <p>RainSmiles Ink is actively seeking partnerships for product sponsorships, equipment partnerships, ambassadorship, social promotion, events, and tattoo conventions with Red Bull, Dynamic Color Co., Ambition Tattoo Machines, Body Graphics Supply, Ozer Tattoo Cartridges, and Arrow Tattoo Cartridges.</p>
-            <p>These brands are partnership targets and are not current sponsors, endorsers, or affiliates of RainSmiles Ink unless expressly stated.</p>
           </article>
         `,
       };
@@ -492,26 +382,24 @@ export function getRouteMeta(pathname: string, cms?: CmsContent | null): RouteMe
             <p>Clean twice daily and apply a thin breathable layer of recommended fragrance-free moisturizer. Avoid scratching, picking flakes, swimming, saunas, and direct sun exposure.</p>
             <h2>Long-Term Care</h2>
             <p>Once fully closed, apply broad-spectrum SPF 30+ before sun exposure to keep black and grey pigment crisp for years.</p>
-            <h2>When to Seek Medical Care</h2>
-            <p>General studio care guide only — not medical advice. Following studio aftercare steps does not guarantee healing outcomes or prevent infection. Seek prompt medical care for spreading redness, worsening swelling, fever, severe pain, foul odour, unusual discharge, or allergic reactions.</p>
           </article>
         `,
       };
 
     case '/healing-timeline':
       return {
-        title: 'Tattoo Healing Timeline | Days 1 to 30+ Recovery',
+        title: 'Tattoo Session Progression & Healing Timeline | RainSmiles Ink',
         description:
-          'Real RainSmiles Ink session progression from thermal stencil print, stencil peel, and active needle pass to the second-skin wrapped finish, plus a complete Days 1–30+ recovery guide.',
+          'Real four-stage studio progression from thermal stencil print, transfer prep, active needle pass, and wrapped second-skin result — paired with a complete Days 1–30+ recovery guide.',
         robots: 'index, follow',
         canonicalPath: '/healing-timeline',
-        heading: 'Real Studio Session & Healing Timeline',
+        heading: 'From Stencil to Healed Skin',
         bodyHtml: `
           <article>
-            <h1>Real Studio Session &amp; Healing Timeline</h1>
-            <p>Scrub through a real RainSmiles Ink session from thermal stencil print and carbon backing peel to the active needle pass and finished butterfly, lily, and Roman-numeral ship&apos;s wheel compass under protective second-skin film.</p>
+            <h1>From Stencil to Healed Skin</h1>
+            <p>Walk through the real four-stage studio capture — thermal stencil printing, purple carbon transfer prep, active needle work, and the finished black-and-grey butterfly, lily, and Roman-numeral ship's wheel compass sealed under clear second-skin film.</p>
             <h2>Days 1–3: Initial Closure</h2>
-            <p>Mild warmth, slight redness, and light plasma weeping are normal early responses as skin begins sealing beneath protective film.</p>
+            <p>Mild warmth, slight redness, and light plasma weeping are normal early responses as skin begins sealing.</p>
             <h2>Days 4–14: Peeling &amp; Regeneration</h2>
             <p>Thin dry flakes shed naturally. Keep the area lightly hydrated and resist picking or rubbing.</p>
             <h2>Days 15–30+: Settling &amp; Clarity</h2>
@@ -547,7 +435,7 @@ export function getRouteMeta(pathname: string, cms?: CmsContent | null): RouteMe
       return {
         title: 'Privacy Policy & POPIA Notice | RainSmiles Ink (Pty) Ltd',
         description:
-          'POPIA privacy notice for RainSmiles Ink covering booking data, proof-of-payment security, cookies, future AdSense disclosures, and deletion requests.',
+          'POPIA privacy disclosures for RainSmiles Ink (Pty) Ltd covering cookie categories, Google AdSense advertising policies, data retention periods, and Information Officer contact details.',
         robots: 'index, follow',
         canonicalPath: '/privacy-policy',
         heading: 'Privacy Policy & POPIA Notice',
@@ -555,14 +443,10 @@ export function getRouteMeta(pathname: string, cms?: CmsContent | null): RouteMe
           <article>
             <h1>Privacy Policy &amp; POPIA Notice</h1>
             <p>Responsible party: ${escapeHtml(BUSINESS_CONFIG.legalName)}, ${escapeHtml(BUSINESS_CONFIG.address.full)}. Information Officer: ${escapeHtml(BUSINESS_CONFIG.contact.privacyEmail)}.</p>
-            <h2>Personal Data, Proof-of-Payment &amp; Communications</h2>
-            <p>We collect names, contact details, booking forms, reference images, proof-of-payment uploads, and email or WhatsApp communications needed to quote, coordinate, and verify tattoo appointments. Private files are stored non-publicly and accessed only via short-lived signed URLs.</p>
-            <h2>Cookies, Analytics &amp; Third-Party Services</h2>
-            <p>Essential cookies secure sessions and bookings. Infrastructure relies on Cloudflare, Supabase, Resend, and Google Maps/Places subject to POPIA Section 72 safeguards.</p>
-            <h2>Future Google AdSense Disclosure (Not Currently Active)</h2>
-            <p>Google AdSense is NOT active on this website yet. No live AdSense ads or advertising cookies are currently enabled. When activated in the future after formal approval and user consent, third-party vendors including Google may use cookies to serve ads based on prior visits. Learn more at <a href="https://www.google.com/policies/privacy/partners/">How Google uses data when you use our partners&apos; sites or apps</a> and manage ad preferences via <a href="https://adssettings.google.com">Google Ads Settings</a>.</p>
-            <h2>Retention, Deletion &amp; POPIA Rights</h2>
-            <p>Financial verification records are retained up to five years for tax compliance; unconfirmed reference uploads are periodically purged. Request access, correction, or deletion via ${escapeHtml(BUSINESS_CONFIG.contact.privacyEmail)}.</p>
+            <h2>Google &amp; Third-Party Advertising Cookies</h2>
+            <p>Third-party vendors, including Google, use cookies to serve ads based on a user’s prior visits to this website or other websites. Users may opt out of personalized advertising by visiting Google Ads Settings.</p>
+            <h2>Retention, Processors &amp; Security</h2>
+            <p>Booking records and proof-of-payment uploads are stored privately with restricted admin access, served only via short-lived signed URLs, and retained strictly for reconciliation and legal accounting requirements.</p>
           </article>
         `,
       };
@@ -571,17 +455,16 @@ export function getRouteMeta(pathname: string, cms?: CmsContent | null): RouteMe
       return {
         title: 'Terms & Conditions | RainSmiles Ink (Pty) Ltd',
         description:
-          'RainSmiles Ink terms covering 50% EFT deposits, 72-hour rescheduling, 18+ ID rules, health disclosures, photo consent, and appointment policies.',
+          'RainSmiles Ink (Pty) Ltd Terms & Conditions covering custom tattoo booking terms, 50% EFT deposits, client health readiness, 18+ ID verification, and studio liability.',
         robots: 'index, follow',
         canonicalPath: '/terms',
         heading: 'Terms & Conditions',
         bodyHtml: `
           <article>
             <h1>Terms &amp; Conditions</h1>
-            <p>All sessions at ${escapeHtml(BUSINESS_CONFIG.legalName)} are strictly by appointment for clients aged ${BUSINESS_CONFIG.bookingPolicy.minimumAge} and older with valid photo identification. No minors are tattooed, even with parental consent.</p>
+            <p>All sessions at ${escapeHtml(BUSINESS_CONFIG.legalName)} are strictly by appointment for clients aged ${BUSINESS_CONFIG.bookingPolicy.minimumAge} and older with valid identification.</p>
             <p>${escapeHtml(BUSINESS_CONFIG.bookingPolicy.depositRule)}</p>
-            <p>Rescheduling requires at least ${BUSINESS_CONFIG.bookingPolicy.rescheduleNoticeHours} hours notice for one deposit transfer. Late cancellations, no-shows, or arrivals more than 30 minutes late may forfeit the deposit.</p>
-            <p>Portfolio photography is consent-based. Clients must complete a Health &amp; Consent Disclosure Form before tattooing. Aftercare information is educational only and does not guarantee healing outcomes or prevent infection.</p>
+            <p>Rescheduling requires at least ${BUSINESS_CONFIG.bookingPolicy.rescheduleNoticeHours} hours notice.</p>
           </article>
         `,
       };
@@ -590,11 +473,11 @@ export function getRouteMeta(pathname: string, cms?: CmsContent | null): RouteMe
       return {
         title: 'Track Your Booking & Quote | RainSmiles Ink',
         description:
-          'Private client booking tracker to review your quotation, accept or decline, and upload proof of payment using your Tattoo-XXXXXX reference and matching booking email.',
-        robots: 'noindex, nofollow',
+          'Track your RainSmiles Ink tattoo quotation, accept or decline, upload your 50% manual EFT proof of payment, and view next steps using your Tattoo-XXXXXX reference.',
+        robots: 'index, follow',
         canonicalPath: '/track',
         heading: 'Track Your Booking & Quote',
-        bodyHtml: `<main><h1>Track Your Booking &amp; Quote</h1><p>Private booking portal. Enter both your Tattoo-XXXXXX reference number and the email address used on your booking (or sign in to your Client Account) to view or manage your request.</p></main>`,
+        bodyHtml: `<main><h1>Track Your Booking &amp; Quote</h1><p>Enter your Tattoo-XXXXXX reference number to review your quotation, accept your quote, or upload proof of payment for your 50% manual EFT deposit.</p></main>`,
       };
 
     case '/account':
@@ -636,18 +519,9 @@ export function getRouteStatusCode(pathname: string): 200 | 404 {
   return getRouteMeta(pathname).isNotFound ? 404 : 200;
 }
 
-function resolveOgImageUrl(baseUrl: string, cms?: CmsContent | null): string {
+function resolveOgImageUrl(baseUrl: string, _cms?: CmsContent | null): string {
   const origin = baseUrl.replace(/\/+$/, '');
-  const candidate =
-    cms?.home?.heroMediaType === 'video' ? cms?.home?.heroPosterUrl : cms?.home?.heroBackgroundUrl;
-  if (candidate) {
-    const trimmed = candidate.trim();
-    if (/^https?:\/\//i.test(trimmed)) return trimmed;
-    if (trimmed.startsWith('/') && !trimmed.startsWith('//') && !trimmed.startsWith('/src/')) {
-      return `${origin}${trimmed}`;
-    }
-  }
-  return `${origin}/assets/og-image.jpg`;
+  return `${origin}/assets/rainsmiles-og-logo.jpg`;
 }
 
 export function buildJsonLd(
@@ -679,11 +553,6 @@ export function buildJsonLd(
     sameAs,
   };
 
-  const ogCardUrl = `${origin}/assets/og-image.jpg`;
-  const heroAssetUrl = `${origin}${STUDIO_ASSETS.heroSession}`;
-  const resolvedOg = resolveOgImageUrl(origin, cms);
-  const schemaImages = Array.from(new Set([ogCardUrl, resolvedOg, heroAssetUrl]));
-
   const localBusiness: Record<string, unknown> = {
     '@type': 'TattooParlor',
     '@id': `${origin}/#localbusiness`,
@@ -691,8 +560,7 @@ export function buildJsonLd(
     name: BUSINESS_CONFIG.legalName,
     alternateName: BUSINESS_CONFIG.brandName,
     url: origin,
-    image: schemaImages,
-    priceRange: 'R800–R4,500',
+    image: resolveOgImageUrl(origin, cms),
     slogan: BUSINESS_CONFIG.primaryTagline,
     description:
       'Private custom tattoo studio specializing in story-driven tattoos, custom designs, and emotional storytelling through ink in Riversands, Midrand, Johannesburg.',
@@ -704,29 +572,12 @@ export function buildJsonLd(
       postalCode: BUSINESS_CONFIG.address.postalCode,
       addressCountry: BUSINESS_CONFIG.address.countryCode,
     },
-    openingHoursSpecification: [
-      {
-        '@type': 'OpeningHoursSpecification',
-        dayOfWeek: ['Tuesday', 'Wednesday', 'Thursday', 'Friday'],
-        opens: '10:00',
-        closes: '18:00',
-      },
-      {
-        '@type': 'OpeningHoursSpecification',
-        dayOfWeek: ['Saturday'],
-        opens: '09:00',
-        closes: '16:00',
-      },
-    ],
     areaServed: 'Johannesburg, Gauteng, South Africa',
     sameAs,
   };
 
-  const cmsWaDigits = (cms?.studioSettings?.whatsappNumber || '').replace(/[^\d]/g, '');
   if (profile?.nationalPhoneNumber) {
     localBusiness.telephone = profile.nationalPhoneNumber;
-  } else if (cmsWaDigits.length >= 8) {
-    localBusiness.telephone = `+${cmsWaDigits}`;
   }
   if (profile?.googleMapsUri) {
     localBusiness.hasMap = profile.googleMapsUri;
@@ -803,20 +654,10 @@ export function pruneCmsForSsr(cms?: CmsContent | null): CmsContent | null {
     if (dataUri.startsWith('data:image/webp')) return '.webp';
     return '.jpg';
   };
-  const versionTag = (dataUri: string) => {
-    let h = 2166136261;
-    const len = dataUri.length;
-    const step = Math.max(1, Math.floor(len / 64));
-    for (let i = 0; i < len; i += step) {
-      h ^= dataUri.charCodeAt(i);
-      h = Math.imul(h, 16777619);
-    }
-    return `${len.toString(36)}-${(h >>> 0).toString(36)}`;
-  };
   const toExternalUrl = (dataUri?: string | null, prefix = 'media') => {
     if (!dataUri) return '';
     if (dataUri.startsWith('data:')) {
-      return `/api/media/${prefix}${extForMime(dataUri)}?v=${versionTag(dataUri)}`;
+      return `/api/media/${prefix}${extForMime(dataUri)}`;
     }
     return dataUri;
   };
@@ -864,6 +705,12 @@ export function injectSsrHtml(
   const ogImageUrl = resolveOgImageUrl(origin, cms);
   const modifiedIso = getModifiedIso(cms);
   const jsonLd = buildJsonLd(meta, origin, profile, cms);
+  const verificationToken = normalizeGoogleSiteVerification(
+    cms?.studioSettings?.googleSiteVerification
+  );
+  const googleVerificationTag = verificationToken
+    ? `<meta name="google-site-verification" content="${escapeHtml(verificationToken)}" />`
+    : '';
   const isHome = meta.canonicalPath === '/';
   let heroPreloadTag = '';
   if (isHome) {
@@ -886,8 +733,7 @@ export function injectSsrHtml(
     : `<div class="rsi-ssr-section">${meta.bodyHtml}</div>`;
   const bodyContent = `<div class="rsi-ssr">${buildNavHtml()}<main class="rsi-ssr-main">${mainInner}</main>${buildFooterHtml()}</div>`;
   const shouldEmbedCms = options?.embedCmsSnapshot !== false;
-  const prunedRaw = shouldEmbedCms && cms && typeof cms === 'object' ? pruneCmsForSsr(cms) : null;
-  const prunedCms = prunedRaw ? redactPublicCms(prunedRaw) : null;
+  const prunedCms = shouldEmbedCms && cms && typeof cms === 'object' ? pruneCmsForSsr(cms) : null;
   const cmsScriptTag =
     prunedCms && typeof prunedCms === 'object'
       ? `<script id="__rsi_cms_data__" type="application/json">${serializeJsonForScript(prunedCms)}</script>`
@@ -911,6 +757,10 @@ export function injectSsrHtml(
       () => escapeHtml(meta.robots)
     )
     .replace(
+      /<!--SSR_GOOGLE_SITE_VERIFICATION-->[\s\S]*?<!--\/SSR_GOOGLE_SITE_VERIFICATION-->/,
+      () => googleVerificationTag
+    )
+    .replace(
       /<!--SSR_CANONICAL-->[\s\S]*?<!--\/SSR_CANONICAL-->/,
       () => escapeHtml(canonicalUrl)
     )
@@ -928,6 +778,10 @@ export function injectSsrHtml(
     )
     .replace(
       /<!--SSR_OG_IMAGE-->[\s\S]*?<!--\/SSR_OG_IMAGE-->/,
+      () => escapeHtml(ogImageUrl)
+    )
+    .replace(
+      /<!--SSR_OG_IMAGE_SECURE-->[\s\S]*?<!--\/SSR_OG_IMAGE_SECURE-->/,
       () => escapeHtml(ogImageUrl)
     )
     .replace(
@@ -1038,13 +892,12 @@ export function buildLlmsTxt(baseUrl: string): string {
     '',
     '## Core Pages',
     '',
-    `- [Home & Custom Studio](${origin}/): Studio overview, custom story, hygiene certifications, studio hours, and quote requests.`,
-    `- [Tattoo Styles & Portfolio](${origin}/styles): Dedicated portfolio route showcasing custom tattoo disciplines and original RainSmiles Ink works.`,
-    `- [About RainSmiles Ink](${origin}/about): Artist story, Cape Town roots, honoring Mila Brown, Bloodborne Pathogens & First Aid certifications, and partnership target disclosures.`,
-    `- [Tattoo Aftercare Guide](${origin}/aftercare): Day-by-day cleansing, breathable hydration, sun protection, and medical escalation signs.`,
-    `- [Tattoo Healing Timeline (Days 1-30+)](${origin}/healing-timeline): Complete Days 1–30+ recovery guide and studio hero intro.`,
+    `- [Home & Custom Portfolio](${origin}/): Studio overview, custom fine-line/blackwork/mandala styles, studio hours, and quote requests.`,
+    `- [About RainSmiles Ink](${origin}/about): Artist story, Cape Town roots, honoring Mila Brown, Bloodborne Pathogens & First Aid certifications, and partnership opportunities.`,
+    `- [Tattoo Aftercare Guide](${origin}/aftercare): Day-by-day cleansing, breathable hydration, sun protection, and medical warning signs.`,
+    `- [Tattoo Session Progression & Healing Timeline (Days 1-30+)](${origin}/healing-timeline): Real four-stage studio capture (thermal print, stencil transfer, active needle pass, second-skin wrap) plus recovery guidance.`,
     `- [Frequently Asked Questions](${origin}/faq): Answers on EFT booking deposits, 72-hour rescheduling, 18+ ID policy, hygiene standards, and healing times.`,
-    `- [Contact & Midrand Studio](${origin}/contact): Address, email, WhatsApp contact, opening hours, Google Maps directions, and consultation instructions.`,
+    `- [Track Booking & Quote](${origin}/track): Client quote status lookup and EFT proof-of-payment upload using \`Tattoo-XXXXXX\` references.`,
     '',
     '## Policies & Legal',
     '',
@@ -1167,12 +1020,11 @@ export function buildSitemapXml(baseUrl: string): string {
   const now = new Date().toISOString().split('T')[0];
   const paths = [
     { path: '/', priority: '1.0', changefreq: 'weekly' },
-    { path: '/styles', priority: '0.9', changefreq: 'weekly' },
     { path: '/about', priority: '0.9', changefreq: 'monthly' },
-    { path: '/contact', priority: '0.8', changefreq: 'monthly' },
     { path: '/aftercare', priority: '0.8', changefreq: 'monthly' },
     { path: '/healing-timeline', priority: '0.8', changefreq: 'monthly' },
     { path: '/faq', priority: '0.7', changefreq: 'monthly' },
+    { path: '/track', priority: '0.6', changefreq: 'monthly' },
     { path: '/privacy-policy', priority: '0.3', changefreq: 'yearly' },
     { path: '/terms', priority: '0.3', changefreq: 'yearly' },
   ];

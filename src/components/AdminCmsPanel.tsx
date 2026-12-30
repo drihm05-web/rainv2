@@ -29,6 +29,7 @@ import type {
   PortfolioEntry,
 } from '../types/cms.ts';
 import { AboutPreviewContent } from '../pages/AboutPage.tsx';
+import { normalizeGoogleSiteVerification } from '../utils/googleVerification.ts';
 import type {
   MediaEditorContextHint,
   MediaMiniEditorResult,
@@ -317,6 +318,12 @@ export function AdminCmsPanel() {
             ? item.category.trim()
             : 'Main',
         })),
+        studioSettings: {
+          ...draft.studioSettings,
+          googleSiteVerification: normalizeGoogleSiteVerification(
+            draft.studioSettings.googleSiteVerification
+          ),
+        },
       };
       const saved = await saveAdminCms(payload);
       setCmsLocal(saved);
@@ -1110,6 +1117,48 @@ export function AdminCmsPanel() {
                 />
                 <p className="mt-1 text-[10px] text-[#C7B897]">
                   Optional. Enables direct Google Sign-In inside the Google Calendar tab (requires <code className="text-[#EED084]">https://rainsmilesink.co.za</code> as an authorized JavaScript origin). Instant Calendar links and .ics exports always work without this.
+                </p>
+              </div>
+
+              <div>
+                <label htmlFor="st-gsc-verification" className="block text-[11px] text-[#C7B897]">
+                  Google Search Console Verification
+                </label>
+                <input
+                  id="st-gsc-verification"
+                  type="text"
+                  value={draft.studioSettings.googleSiteVerification ?? ''}
+                  placeholder='Paste verification token or full <meta name="google-site-verification" ...> tag'
+                  onChange={(e) => {
+                    const nextRaw = e.target.value;
+                    const normalized =
+                      /[<>]/.test(nextRaw) || /\bcontent\s*=/i.test(nextRaw)
+                        ? normalizeGoogleSiteVerification(nextRaw)
+                        : nextRaw;
+                    mutateDraft((prev) => ({
+                      ...prev,
+                      studioSettings: {
+                        ...prev.studioSettings,
+                        googleSiteVerification: normalized,
+                      },
+                    }));
+                  }}
+                  onBlur={(e) => {
+                    const normalized = normalizeGoogleSiteVerification(e.target.value);
+                    if (normalized !== (draft.studioSettings.googleSiteVerification ?? '')) {
+                      mutateDraft((prev) => ({
+                        ...prev,
+                        studioSettings: {
+                          ...prev.studioSettings,
+                          googleSiteVerification: normalized,
+                        },
+                      }));
+                    }
+                  }}
+                  className="mt-1 w-full rounded-sm border border-[#D4A857]/30 bg-[#06142B] px-3 py-2 font-mono text-xs text-[#F6EFE0]"
+                />
+                <p className="mt-1 text-[10px] text-[#C7B897]">
+                  Accepts either the full HTML meta tag from Google Search Console or just the content token. Saves to the global homepage &lt;head&gt;. No DNS changes required.
                 </p>
               </div>
 
