@@ -161,18 +161,33 @@ export function AdminCmsPanel() {
 
   useEffect(() => {
     let active = true;
-    fetchAdminCms<CmsContent>()
-      .then((fullCms) => {
-        if (!active) return;
-        setDraft(structuredClone(fullCms));
-        draftRef.current = fullCms;
-        setAdminCmsLoaded(true);
-      })
-      .catch(() => {
-        if (active) setAdminCmsLoaded(false);
-      });
+    let retryTimer: ReturnType<typeof setTimeout> | null = null;
+    const loadFullCms = (isRetry: boolean) => {
+      fetchAdminCms<CmsContent>()
+        .then((fullCms) => {
+          if (!active) return;
+          setDraft(structuredClone(fullCms));
+          draftRef.current = fullCms;
+          setAdminCmsLoaded(true);
+        })
+        .catch((err) => {
+          if (!active) return;
+          if (!isRetry) {
+            retryTimer = setTimeout(() => loadFullCms(true), 1200);
+            return;
+          }
+          setAdminCmsLoaded(false);
+          setErrorMsg(
+            err instanceof Error
+              ? `Could not load live admin settings: ${err.message}`
+              : 'Could not load live admin settings. Please refresh and try again.'
+          );
+        });
+    };
+    loadFullCms(false);
     return () => {
       active = false;
+      if (retryTimer !== null) clearTimeout(retryTimer);
     };
   }, []);
 

@@ -3473,6 +3473,19 @@ async function handleApiInner(
       return jsonResponse({ ok: true, channel: result.channel, recipient: targetEmail });
     }
 
+    // Admin CMS read (returns unredacted CMS with intact media URLs/data URIs for editing)
+    if (pathname === '/api/admin/cms' && request.method === 'GET') {
+      const cmsMeta = await fetchEdgeCmsWithMeta(env, ctx);
+      if (!cmsMeta.isLive) {
+        return jsonResponse(
+          { error: 'Live studio settings temporarily unavailable. Please retry in a moment.' },
+          503,
+          { 'Cache-Control': 'no-store' }
+        );
+      }
+      return jsonResponse(cmsMeta.cms, 200, { 'Cache-Control': 'no-store' });
+    }
+
     // Admin CMS update (persists to KV, studio_cms, or audit_logs fallback)
     if (pathname === '/api/admin/cms' && request.method === 'PUT') {
       try {
