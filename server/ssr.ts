@@ -521,7 +521,7 @@ export function getRouteStatusCode(pathname: string): 200 | 404 {
 
 function resolveOgImageUrl(baseUrl: string, _cms?: CmsContent | null): string {
   const origin = baseUrl.replace(/\/+$/, '');
-  return `${origin}/assets/rainsmiles-og-logo.jpg`;
+  return `${origin}/assets/rainsmiles-og-share.jpg`;
 }
 
 export function buildJsonLd(

@@ -37,7 +37,7 @@ const HEALED_KV_KEY = '__healed_submissions_v1';
 
 const EDGE_CMS_CACHE_URL = 'https://rainsmilesink.co.za/__edge_cache/cms_v2';
 const EDGE_PROFILE_CACHE_URL = 'https://rainsmilesink.co.za/__edge_cache/profile_v2';
-const EDGE_SSR_HTML_CACHE_PREFIX = 'https://rainsmilesink.co.za/__edge_ssr_html_v3';
+const EDGE_SSR_HTML_CACHE_PREFIX = 'https://rainsmilesink.co.za/__edge_ssr_html_v4';
 const PUBLIC_SSR_CACHE_ROUTES = new Set([
   '/',
   '/about',
