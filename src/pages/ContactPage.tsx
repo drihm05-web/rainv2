@@ -266,7 +266,7 @@ export function ContactPage({ onOpenBooking, mapsUrl, phoneNumber }: ContactPage
           confirmed appointments — exact gate and arrival notes are sent once your deposit is
           verified. Because every design is quoted custom around size, detail, and placement,
           most quote enquiries and EFT proof-of-payment verifications are answered within 2–12
-          business hours during studio days (Tuesday to Saturday).
+          business hours during studio days (Monday by appointment; Tuesday–Friday 10:00–18:00, Saturday 09:00–16:00).
         </p>
       </section>
 

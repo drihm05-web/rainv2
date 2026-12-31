@@ -20,16 +20,6 @@ interface HomePageProps {
   onOpenBooking: () => void;
 }
 
-const ORDERED_DAYS: Array<{ dayIdx: number; label: string }> = [
-  { dayIdx: 1, label: 'Monday' },
-  { dayIdx: 2, label: 'Tuesday' },
-  { dayIdx: 3, label: 'Wednesday' },
-  { dayIdx: 4, label: 'Thursday' },
-  { dayIdx: 5, label: 'Friday' },
-  { dayIdx: 6, label: 'Saturday' },
-  { dayIdx: 0, label: 'Sunday' },
-];
-
 export function HomePage({ profile, profileLoading, onOpenBooking }: HomePageProps) {
   const { cms } = useCms();
   const [heroImgFailed, setHeroImgFailed] = useState(false);
@@ -39,10 +29,6 @@ export function HomePage({ profile, profileLoading, onOpenBooking }: HomePagePro
   }, [heroResolved]);
   const hasLiveReviews = Boolean(profile && profile.reviews.length > 0);
   const mapsUrl = profile?.googleMapsUri || BUSINESS_CONFIG.address.googleMapsSearchUrl;
-  const slotsSummary =
-    cms.scheduling.slotTimes.length > 0
-      ? `By appointment (${cms.scheduling.slotTimes.join(' · ')})`
-      : 'Closed (no slots)';
 
   return (
     <div>
@@ -286,10 +272,10 @@ export function HomePage({ profile, profileLoading, onOpenBooking }: HomePagePro
                 AFTERCARE GUIDE
               </p>
               <h3 className="mt-2 min-h-[3.25rem] font-display text-lg font-semibold text-[#F6EFE0]">
-                Day 1–14 Healing Protocol
+                Days 1–14 Active Care · 30-Day Settling
               </h3>
               <p className="mt-2 text-xs leading-relaxed text-[#C7B897]">
-                Clear, calm care instructions plus healed tattoo photos from the studio.
+                Active washing and protection for days 1–14, followed by full 30-day settling and touch-up review.
               </p>
             </div>
             <span className="mt-5 inline-flex items-center gap-1.5 text-xs font-medium text-[#EED084] transition-transform group-hover:translate-x-0.5">
@@ -429,17 +415,14 @@ export function HomePage({ profile, profileLoading, onOpenBooking }: HomePagePro
             <h2 className="font-display text-xl font-semibold text-[#F6EFE0]">Studio Hours</h2>
             <p className="mt-1 text-xs text-[#C7B897]">{BUSINESS_CONFIG.address.full}</p>
             <dl className="mt-5 divide-y divide-[#D4A857]/15 text-sm">
-              {ORDERED_DAYS.map((row) => {
-                const isOpen = cms.scheduling.availableDays.includes(row.dayIdx);
-                return (
-                  <div key={row.dayIdx} className="flex items-center justify-between gap-4 py-2.5">
-                    <dt className="text-[#C7B897]">{row.label}</dt>
-                    <dd className="font-mono text-xs tabular-nums text-right text-[#F6EFE0]">
-                      {isOpen ? slotsSummary : 'Closed'}
-                    </dd>
-                  </div>
-                );
-              })}
+              {BUSINESS_CONFIG.hours.map((row) => (
+                <div key={row.day} className="flex items-center justify-between gap-4 py-2.5">
+                  <dt className="text-[#C7B897]">{row.day}</dt>
+                  <dd className="font-mono text-xs tabular-nums text-right text-[#F6EFE0]">
+                    {row.hours}
+                  </dd>
+                </div>
+              ))}
             </dl>
             <Link
               to="/healing-timeline"

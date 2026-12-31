@@ -172,8 +172,6 @@ export function getCanonicalRedirect(opts: CanonicalRedirectOptions): {
 
   if (isSafeRead && /^\/index\.html?$/i.test(originalPath)) {
     targetPath = '/';
-  } else if (isSafeRead && /^\/styles\/?$/i.test(originalPath)) {
-    targetPath = '/#portfolio';
   } else if (
     isSafeRead &&
     originalPath.length > 1 &&
@@ -183,7 +181,7 @@ export function getCanonicalRedirect(opts: CanonicalRedirectOptions): {
     targetPath = originalPath.replace(/\/+$/, '') || '/';
   }
 
-  const search = targetPath === '/#portfolio' ? '' : parsedUrl.search;
+  const search = parsedUrl.search;
 
   if (isProdDomain) {
     const hostMismatch =
@@ -241,11 +239,12 @@ function buildNavHtml(): string {
           <span>${escapeHtml(BUSINESS_CONFIG.brandName)}</span>
         </a>
         <nav aria-label="Primary Navigation" class="rsi-ssr-nav">
+          <a href="/styles">Styles</a>
           <a href="/about">About</a>
           <a href="/aftercare">Aftercare</a>
           <a href="/healing-timeline">Healing</a>
           <a href="/faq">FAQ</a>
-          <a href="/admin">Admin</a>
+          <a href="/contact">Contact</a>
         </nav>
         <a href="/track" class="rsi-ssr-cta-stub">Book Session</a>
       </div>
@@ -260,10 +259,12 @@ function buildFooterHtml(): string {
         <p>${escapeHtml(BUSINESS_CONFIG.legalName)} · ${escapeHtml(BUSINESS_CONFIG.address.full)}</p>
         <p>${escapeHtml(BUSINESS_CONFIG.closingMotif)}</p>
         <nav aria-label="Footer Navigation">
+          <a href="/styles">Styles &amp; Portfolio</a>
           <a href="/about">About</a>
           <a href="/aftercare">Aftercare</a>
           <a href="/healing-timeline">Healing Timeline</a>
           <a href="/faq">FAQ</a>
+          <a href="/contact">Contact</a>
           <a href="/privacy-policy">Privacy Policy</a>
           <a href="/terms">Terms</a>
         </nav>
@@ -299,7 +300,7 @@ export function getRouteMeta(pathname: string, cms?: CmsContent | null): RouteMe
       return {
         title: 'RainSmiles Ink (Pty) Ltd | Custom Tattoo Studio, Midrand',
         description:
-          'Story-driven custom tattoos in Riversands, Midrand, Johannesburg. Smiles Forged in Pain — private sessions with manual EFT booking verification.',
+          'Story-driven custom tattoos in Riversands, Midrand. Fine-line florals, mandalas & ornamental blackwork. Private 1-on-1 studio — request a free quote.',
         robots: 'index, follow',
         canonicalPath: '/',
         heading: 'RainSmiles Ink',
@@ -338,6 +339,55 @@ export function getRouteMeta(pathname: string, cms?: CmsContent | null): RouteMe
         `,
       };
     }
+
+    case '/styles':
+      return {
+        title: 'Tattoo Styles & Portfolio | RainSmiles Ink Midrand',
+        description:
+          'Explore custom fine-line botanicals, blackwork, dotwork mandalas, and story-driven tattoos crafted privately at RainSmiles Ink in Riversands, Midrand.',
+        robots: 'index, follow',
+        canonicalPath: '/styles',
+        heading: 'Tattoo Styles & Portfolio',
+        bodyHtml: `
+          <article>
+            <h1>Tattoo Styles &amp; Portfolio</h1>
+            <p>Custom tattoo disciplines crafted privately by ${escapeHtml(BUSINESS_CONFIG.artistName)} at ${escapeHtml(BUSINESS_CONFIG.legalName)} in Riversands, Midrand.</p>
+            <h2>Signature Tattoo Styles</h2>
+            <ul>${BUSINESS_CONFIG.tattooStyles
+              .map(
+                (s) =>
+                  `<li><h3>${escapeHtml(s.name)}</h3><p>${escapeHtml(s.summary)} Best for: ${escapeHtml(s.bestFor)} (${escapeHtml(s.sessionEstimate)}).</p></li>`
+              )
+              .join('')}</ul>
+            <h2>Selected Works</h2>
+            <ul>${BUSINESS_CONFIG.portfolioItems
+              .map((p) => `<li><h3>${escapeHtml(p.title)}</h3><p>${escapeHtml(p.story)}</p></li>`)
+              .join('')}</ul>
+          </article>
+        `,
+      };
+
+    case '/contact':
+      return {
+        title: 'Contact & Studio Location | RainSmiles Ink Midrand',
+        description:
+          'Visit RainSmiles Ink at 22 Century Boulevard, Riversands, Midrand. View studio hours, booking instructions, email contact, and directions near Fourways.',
+        robots: 'index, follow',
+        canonicalPath: '/contact',
+        heading: 'Contact & Studio Location',
+        bodyHtml: `
+          <article>
+            <h1>Contact &amp; Studio Location</h1>
+            <p>${escapeHtml(BUSINESS_CONFIG.legalName)} — ${escapeHtml(BUSINESS_CONFIG.address.full)}. Email: ${escapeHtml(BUSINESS_CONFIG.contact.email)}.</p>
+            <h2>Studio Hours</h2>
+            <ul>${BUSINESS_CONFIG.hours
+              .map((h) => `<li><strong>${escapeHtml(h.day)}:</strong> ${escapeHtml(h.hours)}</li>`)
+              .join('')}</ul>
+            <h2>Getting Here</h2>
+            <p>Located in the Riversands / Fourways corridor of Midrand, accessible from William Nicol Drive (R511), Sandton, Bryanston, Waterfall, and Centurion.</p>
+          </article>
+        `,
+      };
 
     case '/about':
       return {
@@ -1020,7 +1070,9 @@ export function buildSitemapXml(baseUrl: string): string {
   const now = new Date().toISOString().split('T')[0];
   const paths = [
     { path: '/', priority: '1.0', changefreq: 'weekly' },
+    { path: '/styles', priority: '0.9', changefreq: 'weekly' },
     { path: '/about', priority: '0.9', changefreq: 'monthly' },
+    { path: '/contact', priority: '0.8', changefreq: 'monthly' },
     { path: '/aftercare', priority: '0.8', changefreq: 'monthly' },
     { path: '/healing-timeline', priority: '0.8', changefreq: 'monthly' },
     { path: '/faq', priority: '0.7', changefreq: 'monthly' },

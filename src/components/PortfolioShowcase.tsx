@@ -36,11 +36,21 @@ export function PortfolioShowcase({ onBookStyle }: { onBookStyle?: () => void })
     };
   }, [selected]);
 
-  const categories = cms.portfolioCategories.length > 0 ? cms.portfolioCategories : ['Main'];
-  const items = cms.portfolioItems.map((item) => ({
-    ...item,
-    category: item.category?.trim() || 'Main',
-  }));
+  const rawCategories = Array.isArray(cms?.portfolioCategories) ? cms.portfolioCategories : [];
+  const categories = rawCategories.length > 0 ? rawCategories.filter(Boolean) : ['Main'];
+  const rawItems = Array.isArray(cms?.portfolioItems) ? cms.portfolioItems : [];
+  const items = rawItems
+    .filter((item): item is PortfolioEntry => Boolean(item && typeof item === 'object'))
+    .map((item, idx) => ({
+      ...item,
+      id: item.id || `item-${idx}`,
+      title: item.title || 'Custom Piece',
+      artist: item.artist || 'RainSmiles',
+      placement: item.placement || 'Custom placement',
+      story: item.story || '',
+      alt: item.alt || item.title || 'Custom tattoo by RainSmiles Ink',
+      category: typeof item.category === 'string' && item.category.trim() ? item.category.trim() : 'Main',
+    }));
 
   const INITIAL_VISIBLE = 6;
   const filteredItems =

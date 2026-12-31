@@ -20,6 +20,8 @@ const BookingModal = lazy(() =>
 );
 
 // Code-split secondary & admin routes to keep mobile JS bundles lean
+const StylesPage = lazy(() => import('./pages/StylesPage.tsx').then((m) => ({ default: m.StylesPage })));
+const ContactPage = lazy(() => import('./pages/ContactPage.tsx').then((m) => ({ default: m.ContactPage })));
 const AboutPage = lazy(() => import('./pages/AboutPage.tsx').then((m) => ({ default: m.AboutPage })));
 const AftercarePage = lazy(() => import('./pages/AftercarePage.tsx').then((m) => ({ default: m.AftercarePage })));
 const HealingTimelinePage = lazy(() =>
@@ -45,6 +47,8 @@ const AccountPage = lazy(() =>
 
 const ROUTE_TITLES: Record<string, string> = {
   '/': 'RainSmiles Ink (Pty) Ltd | Custom Tattoo Studio, Midrand',
+  '/styles': 'Tattoo Styles & Portfolio | RainSmiles Ink Midrand',
+  '/contact': 'Contact & Studio Location | RainSmiles Ink Midrand',
   '/about': 'About RainSmiles Ink | Artist Story, Values & Partnerships',
   '/aftercare': 'Tattoo Aftercare Guide | RainSmiles Ink Midrand',
   '/healing-timeline': 'Tattoo Healing Timeline | Days 1 to 30+ Recovery',
@@ -86,15 +90,8 @@ function AppShell() {
   }, [isAdminRoute, pathname]);
 
   useEffect(() => {
-    if (pathname === '/styles') {
-      navigate('/', { replace: true });
-      window.setTimeout(() => {
-        document.getElementById('portfolio')?.scrollIntoView({ behavior: 'smooth' });
-      }, 80);
-      return;
-    }
     document.title = ROUTE_TITLES[pathname] || BUSINESS_CONFIG.legalName;
-  }, [pathname, navigate]);
+  }, [pathname]);
 
   useEffect(() => {
     let active = true;
@@ -150,7 +147,9 @@ function AppShell() {
       case '/healing-timeline':
         return <HealingTimelinePage onOpenBooking={openBooking} />;
       case '/styles':
-        return null;
+        return <StylesPage onOpenBooking={openBooking} />;
+      case '/contact':
+        return <ContactPage onOpenBooking={openBooking} />;
       case '/faq':
         return <FaqPage onOpenBooking={openBooking} />;
       case '/privacy-policy':

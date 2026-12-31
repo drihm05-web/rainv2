@@ -37,10 +37,12 @@ const HEALED_KV_KEY = '__healed_submissions_v1';
 
 const EDGE_CMS_CACHE_URL = 'https://rainsmilesink.co.za/__edge_cache/cms_v2';
 const EDGE_PROFILE_CACHE_URL = 'https://rainsmilesink.co.za/__edge_cache/profile_v2';
-const EDGE_SSR_HTML_CACHE_PREFIX = 'https://rainsmilesink.co.za/__edge_ssr_html_v4';
+const EDGE_SSR_HTML_CACHE_PREFIX = 'https://rainsmilesink.co.za/__edge_ssr_html_v5';
 const PUBLIC_SSR_CACHE_ROUTES = new Set([
   '/',
+  '/styles',
   '/about',
+  '/contact',
   '/aftercare',
   '/healing-timeline',
   '/faq',
@@ -1840,10 +1842,7 @@ async function handleEdgeRequestInner(
     );
   }
 
-  // Permanent 301 redirect for removed /styles route
-  if (pathname === '/styles' && isReadMethod) {
-    return Response.redirect(`${baseUrl}/#portfolio`, 301);
-  }
+  // /styles is a real indexable portfolio route served via SSR below.
 
   // 2. API ROUTES
   if (pathname.startsWith('/api/')) {

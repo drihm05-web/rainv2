@@ -120,7 +120,7 @@ export const BUSINESS_CONFIG = {
     {
       title: 'Single-Use & Professional Hygiene Standards',
       summary:
-        'Fresh sealed single-use needle cartridges, disposable ink caps, barrier-wrapped machines and surfaces, EPA/surface-appropriate disinfectants, and regulated sharps disposal.',
+        'Fresh sealed single-use needle cartridges, disposable ink caps, barrier-wrapped machines and surfaces, hospital-grade surface disinfectants, and regulated sharps disposal.',
     },
   ],
   values: [
